@@ -1,6 +1,7 @@
 use crate::{
     config::Config,
     permissions::RuleEngine,
+    podcast::{self, PodcastSource},
     radio_browser::RadioBrowser,
     store::{Radio, RadioStore},
 };
@@ -170,6 +171,10 @@ impl Handler {
                 .description("Pesquisa e inicia uma rádio brasileira")
                 .add_option(station),
             CreateCommand::new("radios").description("Lista rádios adicionadas manualmente"),
+            CreateCommand::new("podcasts").description("Lista podcasts de terror em português"),
+            CreateCommand::new("terror")
+                .description("Reproduz o episódio mais recente de um podcast de terror")
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "podcast", "Escolha um podcast").required(true).set_autocomplete(true)),
             CreateCommand::new("radio_add")
                 .description("Cadastra uma estação por URL direta")
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "nome", "Nome da estação").required(true))
@@ -320,7 +325,21 @@ impl Handler {
     }
 
     async fn autocomplete(&self, ctx: &Context, command: &CommandInteraction) {
-        let query = command.data.autocomplete()
+        let focused = command.data.autocomplete();
+        if focused.as_ref().is_some_and(|option| option.name == "podcast") {
+            let query = focused.map(|option| option.value.trim().to_lowercase()).unwrap_or_default();
+            let mut choices = CreateAutocompleteResponse::new();
+            for source in podcast::SOURCES.iter().filter(|source| {
+                query.is_empty() || source.name.to_lowercase().contains(&query)
+            }).take(25) {
+                choices = choices.add_string_choice(source.name, format!("terror:{}", source.id));
+            }
+            if let Err(error) = command.create_response(&ctx.http, CreateInteractionResponse::Autocomplete(choices)).await {
+                warn!(%error, "Falha ao responder autocomplete de podcasts");
+            }
+            return;
+        }
+        let query = focused
             .filter(|option| option.name == "estacao")
             .map(|option| option.value.trim())
             .unwrap_or("");
@@ -370,6 +389,52 @@ impl Handler {
         }
 
         match command.data.name.as_str() {
+            "podcasts" => {
+                let items = podcast::SOURCES.iter()
+                    .map(|source| format!("• **{}** — episódios via RSS", source.name))
+                    .collect::<Vec<_>>()
+                    .join("\\n");
+                Self::respond(&command, ctx, format!("**Podcasts de terror em português**\\n{items}\\n\\nUse **/terror** para reproduzir o episódio mais recente.")).await;
+            }
+            "terror" => {
+                if let Err(error) = command.defer_ephemeral(&ctx.http).await {
+                    warn!(%error, "Não foi possível adiar a resposta de /terror");
+                    return;
+                }
+                let selected = Self::option_string(&command, "podcast").unwrap_or_default();
+                let Some(id) = selected.strip_prefix("terror:") else {
+                    let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Escolha um podcast na lista de sugestões.")).await;
+                    return;
+                };
+                let Some(source) = podcast::find_source(id) else {
+                    let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Podcast não encontrado no catálogo.")).await;
+                    return;
+                };
+                match podcast::latest_episode(source).await {
+                    Ok(episode) => {
+                        let radio = Radio {
+                            name: format!("{} — {}", source.name, episode.title.chars().take(120).collect::<String>()),
+                            stream_url: episode.audio_url,
+                            is_hls: false,
+                        };
+                        if let Err(error) = self.store.set_active(&radio) {
+                            warn!(%error, "Não foi possível persistir o episódio selecionado");
+                        }
+                        match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
+                            Ok(()) => {
+                                let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("**{}**\\nReproduzindo o episódio mais recente de **{}**. O bot permanecerá conectado à call.", episode.title, source.name))).await;
+                            }
+                            Err(error) => {
+                                spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
+                                let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar o episódio: {error:#}. Vou tentar recuperar automaticamente."))).await;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não consegui obter um episódio de **{}**: {error:#}", source.name))).await;
+                    }
+                }
+            }
             "radios" => {
                 let result = self.store.list().map(|items| {
                     if items.is_empty() {
