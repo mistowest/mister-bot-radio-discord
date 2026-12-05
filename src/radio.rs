@@ -471,11 +471,11 @@ impl Handler {
                 let items = horror_radio::STATIONS.iter()
                     .map(|station| format!("• **{}** — {}", station.name, station.description))
                     .collect::<Vec<_>>()
-                    .join("\\n");
+                    .join("\n");
                 Self::respond(
                     &command,
                     ctx,
-                    format!("**Rádios ao vivo de terror e paranormal**\\n{items}\\n\\nUse **/terror_radio** para escolher uma transmissão contínua."),
+                    format!("**Rádios ao vivo de terror e paranormal**\n{items}\n\nUse **/terror_radio** para escolher uma transmissão contínua."),
                 ).await;
             }
             "terror_radio" => {
@@ -525,8 +525,8 @@ impl Handler {
                 let items = podcast::SOURCES.iter()
                     .map(|source| format!("• **{}** — episódios via RSS", source.name))
                     .collect::<Vec<_>>()
-                    .join("\\n");
-                Self::respond(&command, ctx, format!("**Podcasts de terror em português**\\n{items}\\n\\nUse **/terror** para escolher um episódio ou reproduzir o mais recente.")).await;
+                    .join("\n");
+                Self::respond(&command, ctx, format!("**Podcasts de terror em português**\n{items}\n\nUse **/terror** para escolher um episódio ou reproduzir o mais recente.")).await;
             }
             "terror" => {
                 if let Err(error) = command.defer_ephemeral(&ctx.http).await {
@@ -568,7 +568,7 @@ impl Handler {
                         match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
                             Ok(()) => {
                                 let label = if episode_choice == "latest" { "episódio mais recente" } else { "episódio selecionado" };
-                                let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("**{}**\\nReproduzindo o {label} de **{}**. O bot permanecerá conectado à call.", episode.title, source.name))).await;
+                                let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("**{}**\nReproduzindo o {label} de **{}**. O bot permanecerá conectado à call.", episode.title, source.name))).await;
                             }
                             Err(error) => {
                                 spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
