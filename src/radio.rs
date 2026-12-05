@@ -173,8 +173,9 @@ impl Handler {
             CreateCommand::new("radios").description("Lista rádios adicionadas manualmente"),
             CreateCommand::new("podcasts").description("Lista podcasts de terror em português"),
             CreateCommand::new("terror")
-                .description("Reproduz o episódio mais recente de um podcast de terror")
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "podcast", "Escolha um podcast").required(true).set_autocomplete(true)),
+                .description("Escolhe um episódio ou reproduz o mais recente")
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "podcast", "Escolha um podcast").required(true).set_autocomplete(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "episodio", "Escolha um episódio ou Mais recente").required(true).set_autocomplete(true)),
             CreateCommand::new("radio_add")
                 .description("Cadastra uma estação por URL direta")
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "nome", "Nome da estação").required(true))
@@ -339,6 +340,54 @@ impl Handler {
             }
             return;
         }
+
+        if focused.as_ref().is_some_and(|option| option.name == "episodio") {
+            let selected = command.data.options.iter()
+                .find(|option| option.name == "podcast")
+                .and_then(|option| match &option.value {
+                    CommandDataOptionValue::String(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            let Some(source_id) = selected.strip_prefix("terror:") else {
+                let _ = command.create_response(
+                    &ctx.http,
+                    CreateInteractionResponse::Autocomplete(CreateAutocompleteResponse::new()),
+                ).await;
+                return;
+            };
+            let Some(source) = podcast::find_source(source_id) else {
+                let _ = command.create_response(
+                    &ctx.http,
+                    CreateInteractionResponse::Autocomplete(CreateAutocompleteResponse::new()),
+                ).await;
+                return;
+            };
+
+            let query = focused.map(|option| option.value.trim().to_lowercase()).unwrap_or_default();
+            let mut choices = CreateAutocompleteResponse::new()
+                .add_string_choice("Mais recente", "latest");
+
+            match podcast::episodes(source).await {
+                Ok(episodes) => {
+                    for (index, episode) in episodes.iter().take(24).enumerate() {
+                        if query.is_empty() || episode.title.to_lowercase().contains(&query) {
+                            let label = episode.title.chars().take(100).collect::<String>();
+                            choices = choices.add_string_choice(label, format!("episode:{index}"));
+                        }
+                    }
+                }
+                Err(error) => warn!(%error, podcast = source.name, "Falha ao carregar episódios para autocomplete"),
+            }
+
+            if let Err(error) = command.create_response(
+                &ctx.http,
+                CreateInteractionResponse::Autocomplete(choices),
+            ).await {
+                warn!(%error, "Falha ao responder autocomplete de episódios");
+            }
+            return;
+        }
         let query = focused
             .filter(|option| option.name == "estacao")
             .map(|option| option.value.trim())
@@ -394,7 +443,7 @@ impl Handler {
                     .map(|source| format!("• **{}** — episódios via RSS", source.name))
                     .collect::<Vec<_>>()
                     .join("\\n");
-                Self::respond(&command, ctx, format!("**Podcasts de terror em português**\\n{items}\\n\\nUse **/terror** para reproduzir o episódio mais recente.")).await;
+                Self::respond(&command, ctx, format!("**Podcasts de terror em português**\\n{items}\\n\\nUse **/terror** para escolher um episódio ou reproduzir o mais recente.")).await;
             }
             "terror" => {
                 if let Err(error) = command.defer_ephemeral(&ctx.http).await {
@@ -410,8 +459,21 @@ impl Handler {
                     let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Podcast não encontrado no catálogo.")).await;
                     return;
                 };
-                match podcast::latest_episode(source).await {
-                    Ok(episode) => {
+
+                let episode_choice = Self::option_string(&command, "episodio").unwrap_or_else(|| "latest".to_string());
+                match podcast::episodes(source).await {
+                    Ok(episodes) => {
+                        let episode_index = if episode_choice == "latest" {
+                            Some(0)
+                        } else {
+                            episode_choice.strip_prefix("episode:")
+                                .and_then(|value| value.parse::<usize>().ok())
+                        };
+                        let Some(episode) = episode_index.and_then(|index| episodes.get(index)).cloned() else {
+                            let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Episódio não encontrado. Abra novamente as sugestões de /terror e escolha outro episódio.")).await;
+                            return;
+                        };
+
                         let radio = Radio {
                             name: format!("{} — {}", source.name, episode.title.chars().take(120).collect::<String>()),
                             stream_url: episode.audio_url,
@@ -422,7 +484,8 @@ impl Handler {
                         }
                         match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
                             Ok(()) => {
-                                let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("**{}**\\nReproduzindo o episódio mais recente de **{}**. O bot permanecerá conectado à call.", episode.title, source.name))).await;
+                                let label = if episode_choice == "latest" { "episódio mais recente" } else { "episódio selecionado" };
+                                let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("**{}**\\nReproduzindo o {label} de **{}**. O bot permanecerá conectado à call.", episode.title, source.name))).await;
                             }
                             Err(error) => {
                                 spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
@@ -431,7 +494,7 @@ impl Handler {
                         }
                     }
                     Err(error) => {
-                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não consegui obter um episódio de **{}**: {error:#}", source.name))).await;
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não consegui obter episódios de **{}**: {error:#}", source.name))).await;
                     }
                 }
             }
