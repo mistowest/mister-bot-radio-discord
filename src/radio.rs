@@ -287,9 +287,13 @@ impl Handler {
                 Self::respond(&command, ctx, result.unwrap_or_else(|error| format!("Erro no SQLite: {error}"))).await;
             }
             "radio_add" => {
-                let name = Self::option_string(&command, "nome").unwrap_or_default();
-                let url = Self::option_string(&command, "url").unwrap_or_default();
-                if name.trim().is_empty() || !(url.starts_with("https://") || url.starts_with("http://")) {
+                let name = Self::option_string(&command, "nome").unwrap_or_default().trim().to_string();
+                let url = Self::option_string(&command, "url").unwrap_or_default().trim().to_string();
+                if name.is_empty()
+                    || name.chars().count() > 80
+                    || url.len() > 2048
+                    || !(url.starts_with("https://") || url.starts_with("http://"))
+                {
                     Self::respond(&command, ctx, "Informe um nome e uma URL HTTP/HTTPS válida.").await;
                     return;
                 }
