@@ -105,7 +105,10 @@ impl RadioBrowser {
                     ));
                 }
                 Ok(response) => {
-                    return Err(response.error_for_status().unwrap_err().into());
+                    return Err(anyhow!(
+                        "Radio Browser retornou HTTP {}",
+                        response.status()
+                    ));
                 }
                 Err(error) => last_error = Some(error.into()),
             }
