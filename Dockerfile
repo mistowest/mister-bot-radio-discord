@@ -1,4 +1,4 @@
-FROM rust:1.100.1-bookworm AS builder
+FROM rust:1.100.1-slim-bookworm AS builder
 WORKDIR /build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
