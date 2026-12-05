@@ -1,15 +1,23 @@
-use crate::{config::Config, permissions::RuleEngine, store::{Radio, RadioStore}};
+use crate::{
+    config::Config,
+    permissions::RuleEngine,
+    radio_browser::{RadioBrowser, Station},
+    store::{Radio, RadioStore},
+};
 use serenity::{
     all::{
         ChannelId, CommandDataOptionValue, CommandInteraction, CommandOptionType, Context,
-        CreateCommand, CreateCommandOption, CreateInteractionResponse,
-        CreateInteractionResponseMessage, EventHandler, GatewayIntents, GuildId,
-        Interaction, Ready,
+        CreateAutocompleteResponse, CreateCommand, CreateCommandOption,
+        CreateInteractionResponse, CreateInteractionResponseMessage, EventHandler,
+        GuildId, Interaction, Ready,
     },
     async_trait,
 };
 use songbird::input::HttpRequest;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
@@ -17,28 +25,49 @@ pub struct Handler {
     config: Arc<Config>,
     store: Arc<RadioStore>,
     rules: RuleEngine,
-    current_station: RwLock<Option<String>>,
+    browser: RadioBrowser,
+    current_station: Arc<RwLock<Option<Radio>>>,
+    watchdog_started: AtomicBool,
 }
 
 impl Handler {
     pub fn new(config: Arc<Config>, store: Arc<RadioStore>) -> Self {
         let rules = RuleEngine::load(&config.lua_rules_path)
             .expect("Não foi possível carregar lua/core.lua");
-        Self { config, store, rules, current_station: RwLock::new(None) }
+        let browser = RadioBrowser::new().expect("Não foi possível inicializar Radio Browser");
+        Self {
+            config,
+            store,
+            rules,
+            browser,
+            current_station: Arc::new(RwLock::new(None)),
+            watchdog_started: AtomicBool::new(false),
+        }
     }
 
     async fn register_commands(&self, ctx: &Context) {
+        let station = CreateCommandOption::new(
+            CommandOptionType::String,
+            "estacao",
+            "Pesquise uma rádio brasileira pelo nome",
+        ).required(true).set_autocomplete(true);
+
         let commands = vec![
-            CreateCommand::new("radio").description("Inicia ou troca a estação")
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "nome", "Nome da estação").required(true)),
-            CreateCommand::new("radio_add").description("Adiciona ou atualiza uma estação")
+            CreateCommand::new("radio")
+                .description("Pesquisa e inicia uma rádio brasileira")
+                .add_option(station),
+            CreateCommand::new("radios").description("Lista rádios adicionadas manualmente"),
+            CreateCommand::new("radio_add")
+                .description("Cadastra uma estação por URL direta")
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "nome", "Nome da estação").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "url", "URL direta do stream").required(true)),
-            CreateCommand::new("radios").description("Lista as estações cadastradas"),
-            CreateCommand::new("radio_current").description("Mostra a estação atual"),
-            CreateCommand::new("radio_stop").description("Interrompe a transmissão"),
-            CreateCommand::new("radio_reconnect").description("Reconecta ao canal de voz configurado"),
+            CreateCommand::new("parar").description("Para a transmissão e mantém o bot na call"),
+            CreateCommand::new("tocando").description("Mostra a estação atual"),
+            CreateCommand::new("entrar").description("Conecta ao canal de voz configurado"),
+            CreateCommand::new("reconectar").description("Solicita reconexão ao canal de voz"),
+            CreateCommand::new("sair").description("Desconecta o bot do canal de voz"),
         ];
+
         if let Err(error) = GuildId::new(self.config.guild_id).set_commands(&ctx.http, commands).await {
             error!(%error, "Falha ao registrar comandos");
         }
@@ -62,7 +91,7 @@ impl Handler {
         })
     }
 
-    async fn authorized(&self, command: &CommandInteraction, ctx: &Context) -> bool {
+    async fn authorized(&self, command: &CommandInteraction) -> bool {
         let is_admin = command.member.as_ref()
             .and_then(|member| member.permissions)
             .is_some_and(|permissions| permissions.administrator());
@@ -73,32 +102,77 @@ impl Handler {
             Ok(allowed) => allowed,
             Err(error) => {
                 error!(%error, "Falha na avaliação de permissões Lua");
-                let _ = ctx;
                 false
             }
         }
     }
 
-    async fn join_configured_channel(&self, ctx: &Context) -> anyhow::Result<()> {
+    async fn join_configured_channel(ctx: &Context, config: &Config) -> anyhow::Result<()> {
         let manager = songbird::get(ctx).await.context("Songbird não inicializado")?.clone();
         manager.join(
-            GuildId::new(self.config.guild_id),
-            ChannelId::new(self.config.voice_channel_id),
+            GuildId::new(config.guild_id),
+            ChannelId::new(config.voice_channel_id),
         ).await.map_err(|error| anyhow::anyhow!("Falha ao entrar no canal: {error}"))?;
         Ok(())
     }
 
+    async fn play_station(
+        ctx: &Context,
+        config: &Config,
+        current: &Arc<RwLock<Option<Radio>>>,
+        radio: Radio,
+    ) -> anyhow::Result<()> {
+        Self::join_configured_channel(ctx, config).await?;
+        let manager = songbird::get(ctx).await.context("Songbird não inicializado")?.clone();
+        let guild = GuildId::new(config.guild_id);
+        let call_lock = manager.get(guild).context("Conexão de voz não ficou disponível")?;
+        let mut call = call_lock.lock().await;
+        call.stop();
+        let source = HttpRequest::new(reqwest::Client::new(), radio.stream_url.clone());
+        call.play_input(source.into());
+        *current.write().await = Some(radio);
+        Ok(())
+    }
+
+    async fn autocomplete(&self, ctx: &Context, command: &CommandInteraction) {
+        let query = command.data.autocomplete()
+            .filter(|option| option.name == "estacao")
+            .map(|option| option.value.trim())
+            .unwrap_or("");
+        let choices = match self.browser.search_brazil(query).await {
+            Ok(stations) => stations.into_iter().filter(|station| {
+                !station.stationuuid.is_empty() && !station.name.trim().is_empty()
+                    && station.lastcheckok != 0 && !station.stream_url().trim().is_empty()
+            }).take(25).collect::<Vec<_>>(),
+            Err(error) => {
+                warn!(%error, "Falha na busca de rádios para autocomplete");
+                Vec::new()
+            }
+        };
+
+        let mut response = CreateAutocompleteResponse::new();
+        for station in choices {
+            response = response.add_string_choice(station.label(), station.stationuuid);
+        }
+        if let Err(error) = command.create_response(&ctx.http, CreateInteractionResponse::Autocomplete(response)).await {
+            warn!(%error, "Falha ao responder autocomplete de rádios");
+        }
+    }
+
     async fn handle_command(&self, ctx: &Context, command: CommandInteraction) {
-        if !self.authorized(&command, ctx).await {
-            Self::respond(&command, ctx, "Você não tem permissão para controlar a rádio.").await;
+        if !self.authorized(&command).await {
+            Self::respond(&command, ctx, "Você não tem permissão para controlar a rádio. É necessário ser administrador ou possuir o cargo autorizado.").await;
             return;
         }
 
         match command.data.name.as_str() {
             "radios" => {
                 let result = self.store.list().map(|items| {
-                    if items.is_empty() { "Nenhuma rádio cadastrada.".to_string() }
-                    else { items.iter().map(|radio| format!("• **{}**", radio.name)).collect::<Vec<_>>().join("\n") }
+                    if items.is_empty() {
+                        "Nenhuma rádio manual cadastrada. Use **/radio** para pesquisar no catálogo brasileiro.".to_string()
+                    } else {
+                        items.iter().map(|radio| format!("• **{}**", radio.name)).collect::<Vec<_>>().join("\n")
+                    }
                 });
                 Self::respond(&command, ctx, result.unwrap_or_else(|error| format!("Erro no SQLite: {error}"))).await;
             }
@@ -110,51 +184,132 @@ impl Handler {
                     return;
                 }
                 match self.store.add(&Radio { name: name.clone(), stream_url: url }) {
-                    Ok(()) => Self::respond(&command, ctx, format!("Estação **{name}** cadastrada.")).await,
+                    Ok(()) => Self::respond(&command, ctx, format!("Estação **{name}** cadastrada no catálogo local.")).await,
                     Err(error) => Self::respond(&command, ctx, format!("Não foi possível salvar: {error}")).await,
                 }
             }
             "radio" => {
-                let name = Self::option_string(&command, "nome").unwrap_or_default();
-                let radio = match self.store.get(&name) {
-                    Ok(Some(radio)) => radio,
-                    Ok(None) => { Self::respond(&command, ctx, "Estação não encontrada. Use /radios.").await; return; }
-                    Err(error) => { Self::respond(&command, ctx, format!("Erro no catálogo: {error}")).await; return; }
-                };
-                if let Err(error) = self.join_configured_channel(ctx).await {
-                    Self::respond(&command, ctx, format!("Não foi possível conectar à voz: {error}")).await;
+                let uuid = Self::option_string(&command, "estacao").unwrap_or_default();
+                if uuid.trim().is_empty() {
+                    Self::respond(&command, ctx, "Escolha uma estação na lista de sugestões do comando.").await;
                     return;
                 }
-                let manager = songbird::get(ctx).await.expect("Songbird").clone();
-                let guild = GuildId::new(self.config.guild_id);
-                if let Some(call_lock) = manager.get(guild) {
-                    let mut call = call_lock.lock().await;
-                    let source = HttpRequest::new(reqwest::Client::new(), radio.stream_url.clone());
-                    call.play_input(source.into());
-                    *self.current_station.write().await = Some(radio.name.clone());
-                    Self::respond(&command, ctx, format!("Transmitindo **{}**.", radio.name)).await;
-                } else {
-                    Self::respond(&command, ctx, "A conexão de voz não ficou disponível.").await;
+                let station = match self.browser.station_by_uuid(&uuid).await {
+                    Ok(station) => station,
+                    Err(error) => {
+                        Self::respond(&command, ctx, format!("Não consegui recuperar essa rádio no Radio Browser: {error}")).await;
+                        return;
+                    }
+                };
+                let stream = station.stream_url().trim().to_string();
+                if !(stream.starts_with("https://") || stream.starts_with("http://")) {
+                    Self::respond(&command, ctx, "Essa estação não possui um endereço de transmissão válido. Escolha outra rádio.").await;
+                    return;
+                }
+                self.browser.register_click(&station.stationuuid).await;
+                let radio = Radio { name: station.name.clone(), stream_url: stream };
+                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
+                    Ok(()) => {
+                        if let Err(error) = self.store.set_active(&radio) {
+                            warn!(%error, "Não foi possível persistir a rádio ativa");
+                        }
+                        let place = if station.state.trim().is_empty() { station.country.clone() } else { station.state.clone() };
+                        let suffix = if place.trim().is_empty() { String::new() } else { format!(" · {place}") };
+                        Self::respond(&command, ctx, format!("📻 Transmitindo **{}**{}. O bot permanecerá conectado à call.", radio.name, suffix)).await;
+                    }
+                    Err(error) => Self::respond(&command, ctx, format!("Não foi possível iniciar a rádio: {error}")).await,
                 }
             }
-            "radio_stop" => {
+            "parar" => {
                 let manager = songbird::get(ctx).await.expect("Songbird").clone();
                 if let Some(call) = manager.get(GuildId::new(self.config.guild_id)) {
                     call.lock().await.stop();
                 }
                 *self.current_station.write().await = None;
-                Self::respond(&command, ctx, "Transmissão interrompida.").await;
+                if let Err(error) = self.store.clear_active() {
+                    warn!(%error, "Não foi possível limpar a rádio persistida");
+                }
+                Self::respond(&command, ctx, "Transmissão interrompida. O bot continua na call.").await;
             }
-            "radio_reconnect" => match self.join_configured_channel(ctx).await {
-                Ok(()) => Self::respond(&command, ctx, "Conexão de voz solicitada novamente.").await,
-                Err(error) => Self::respond(&command, ctx, format!("Falha na reconexão: {error}")).await,
-            },
-            "radio_current" => {
+            "tocando" => {
                 let current = self.current_station.read().await.clone();
-                let message = current.map(|name| format!("Estação atual: **{name}**.")).unwrap_or_else(|| "Nenhuma estação está transmitindo.".into());
+                let message = current.map(|radio| format!("Estação atual: **{}**.", radio.name))
+                    .unwrap_or_else(|| "Nenhuma estação está transmitindo.".into());
                 Self::respond(&command, ctx, message).await;
             }
+            "entrar" | "reconectar" => match Self::join_configured_channel(ctx, &self.config).await {
+                Ok(()) => Self::respond(&command, ctx, "Conexão de voz solicitada para o canal configurado.").await,
+                Err(error) => Self::respond(&command, ctx, format!("Falha na conexão: {error}")).await,
+            },
+            "sair" => {
+                let manager = songbird::get(ctx).await.expect("Songbird").clone();
+                if let Some(call) = manager.get(GuildId::new(self.config.guild_id)) {
+                    let _ = call.lock().await.leave().await;
+                }
+                *self.current_station.write().await = None;
+                if let Err(error) = self.store.clear_active() {
+                    warn!(%error, "Não foi possível limpar a rádio persistida");
+                }
+                Self::respond(&command, ctx, "Bot desconectado. Ele voltará a entrar no próximo ciclo de inicialização/reconexão.").await;
+            }
             _ => Self::respond(&command, ctx, "Comando não reconhecido.").await,
+        }
+    }
+
+    fn start_watchdog(&self, ctx: Context) {
+        if self.watchdog_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let config = self.config.clone();
+        let current = self.current_station.clone();
+        let store = self.store.clone();
+
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
+            loop {
+                interval.tick().await;
+                let manager = match songbird::get(&ctx).await {
+                    Some(manager) => manager.clone(),
+                    None => {
+                        warn!("Songbird indisponível durante a verificação de conexão");
+                        continue;
+                    }
+                };
+                let guild = GuildId::new(config.guild_id);
+                let connected = manager.get(guild).is_some_and(|call| {
+                    call.try_lock().map(|call| call.current_channel().is_some()).unwrap_or(true)
+                });
+                if connected {
+                    continue;
+                }
+
+                warn!("Bot fora do canal de voz; iniciando reconexão automática");
+                match Self::join_configured_channel(&ctx, &config).await {
+                    Ok(()) => {
+                        let radio = current.read().await.clone()
+                            .or_else(|| store.active().ok().flatten());
+                        if let Some(radio) = radio {
+                            if let Err(error) = Self::play_station(&ctx, &config, &current, radio).await {
+                                error!(%error, "Falha ao retomar a transmissão após reconexão");
+                            }
+                        }
+                    }
+                    Err(error) => error!(%error, "Falha na reconexão automática; nova tentativa em 20 segundos"),
+                }
+            }
+        });
+    }
+
+    async fn restore_radio(&self, ctx: &Context) {
+        match self.store.active() {
+            Ok(Some(radio)) => {
+                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
+                    Ok(()) => info!(station = %radio.name, "Rádio anterior restaurada"),
+                    Err(error) => error!(%error, "Não foi possível restaurar a rádio anterior"),
+                }
+            }
+            Ok(None) => info!("Nenhuma rádio anterior para restaurar"),
+            Err(error) => error!(%error, "Não foi possível ler o estado persistido"),
         }
     }
 }
@@ -164,15 +319,21 @@ impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         info!(user = %ready.user.name, "Bot conectado ao Discord");
         self.register_commands(&ctx).await;
-        match self.join_configured_channel(&ctx).await {
-            Ok(()) => info!("Bot entrou no canal de voz; aguardando comando de rádio"),
+        match Self::join_configured_channel(&ctx, &self.config).await {
+            Ok(()) => {
+                info!("Bot conectado ao canal de voz configurado");
+                self.restore_radio(&ctx).await;
+            }
             Err(error) => error!(%error, "Não foi possível entrar automaticamente no canal de voz"),
         }
+        self.start_watchdog(ctx);
     }
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
-        if let Interaction::Command(command) = interaction {
-            self.handle_command(&ctx, command).await;
+        match interaction {
+            Interaction::Command(command) => self.handle_command(&ctx, command).await,
+            Interaction::Autocomplete(command) => self.autocomplete(&ctx, &command).await,
+            _ => {}
         }
     }
 }
