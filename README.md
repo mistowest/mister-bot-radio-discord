@@ -5,7 +5,7 @@ Bot de rádio contínua para um servidor Discord. O núcleo de conexão, voz e r
 ## Funcionalidades
 
 - Pesquisa estações brasileiras usando a API pública Radio Browser.
-- Catálogo separado de podcasts de terror em português via feeds RSS; `/terror` reproduz o episódio mais recente e `/podcasts` lista as fontes disponíveis.
+- Catálogo separado de podcasts de terror em português via feeds RSS; `/terror` reproduz o episódio mais recente e `/podcasts` lista as fontes disponíveis. Fontes incluem Assustadoramente, Espaço do Terror e Darko's.
 - Catálogo de rádios ao vivo de horror, dramas clássicos e programação paranormal; `/terror_radio` reproduz uma estação contínua e `/terror_radios` lista as opções.
 - O comando `/radio` oferece autocomplete com até 25 opções, combinando estações online do catálogo e estações cadastradas localmente.
 - Estações locais adicionadas com `/radio_add` também podem ser pesquisadas e reproduzidas pelo próprio `/radio`.
