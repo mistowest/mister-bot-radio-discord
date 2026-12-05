@@ -10,6 +10,7 @@ pub struct PodcastSource {
     pub feed_url: &'static str,
 }
 
+#[derive(Clone)]
 pub struct PodcastEpisode {
     pub title: String,
     pub audio_url: String,
@@ -32,7 +33,7 @@ pub fn find_source(id: &str) -> Option<&'static PodcastSource> {
     SOURCES.iter().find(|source| source.id == id)
 }
 
-pub async fn latest_episode(source: &'static PodcastSource) -> Result<PodcastEpisode> {
+pub async fn episodes(source: &'static PodcastSource) -> Result<Vec<PodcastEpisode>> {
     let client = Client::builder()
         .user_agent("MisTersRadioBot/0.3 (podcast RSS reader)")
         .connect_timeout(Duration::from_secs(8))
@@ -51,20 +52,45 @@ pub async fn latest_episode(source: &'static PodcastSource) -> Result<PodcastEpi
     let bytes = response.bytes().await.context("Falha ao baixar o feed RSS")?;
     let feed = parser::parse(&bytes[..]).context("O feed RSS/Atom retornou XML inválido")?;
 
-    let entry = feed.entries.first().ok_or_else(|| anyhow!("O feed de {} não possui episódios", source.name))?;
-    let title = entry.title.as_ref()
-        .map(|value| value.content.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("Novo episódio de {}", source.name));
+    let episodes = feed.entries.into_iter().filter_map(|entry| {
+        let title = entry.title.as_ref()
+            .map(|value| value.content.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| format!("Episódio de {}", source.name));
 
-    let audio_url = entry.links.iter()
-        .find(|link| link.rel.as_deref() == Some("enclosure"))
-        .map(|link| link.href.clone())
-        .ok_or_else(|| anyhow!("O episódio mais recente de {} não possui áudio anexado no RSS", source.name))?;
+        // RSS <enclosure> is normalized by feed-rs into MediaObject.content,
+        // not Entry.links. Anchor.fm feeds use this representation.
+        let media_url = entry.media.iter()
+            .flat_map(|media| media.content.iter())
+            .find_map(|content| content.url.as_ref().map(|url| url.to_string()));
 
-    if !(audio_url.starts_with("https://") || audio_url.starts_with("http://")) {
-        anyhow::bail!("O feed de {} retornou uma URL de áudio inválida", source.name);
+        // Keep compatibility with Atom content sources and nonstandard RSS feeds.
+        let content_url = entry.content.as_ref()
+            .and_then(|content| content.src.as_ref())
+            .map(|link| link.href.clone());
+
+        let link_url = entry.links.iter()
+            .find(|link| link.rel.as_deref() == Some("enclosure"))
+            .map(|link| link.href.clone());
+
+        let audio_url = media_url.or(content_url).or(link_url)?;
+        if !(audio_url.starts_with("https://") || audio_url.starts_with("http://")) {
+            return None;
+        }
+
+        Some(PodcastEpisode { title, audio_url })
+    }).collect::<Vec<_>>();
+
+    if episodes.is_empty() {
+        return Err(anyhow!("O feed de {} não possui episódios com áudio anexado", source.name));
     }
 
-    Ok(PodcastEpisode { title, audio_url })
+    Ok(episodes)
+}
+
+pub async fn latest_episode(source: &'static PodcastSource) -> Result<PodcastEpisode> {
+    episodes(source).await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("O feed de {} não possui episódios com áudio anexado", source.name))
 }
