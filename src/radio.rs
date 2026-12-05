@@ -16,11 +16,14 @@ use serenity::{
 };
 use songbird::{
     events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent},
-    input::{HlsRequest, HttpRequest, Input},
+    input::{reader::Reader, HlsRequest, HttpRequest, Input},
 };
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, OnceLock,
+use std::{
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
 };
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
@@ -43,6 +46,51 @@ fn stream_http_client() -> reqwest::Client {
 fn is_hls_url(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     path.ends_with(".m3u8")
+}
+
+fn ffmpeg_input(stream_url: &str) -> anyhow::Result<Input> {
+    // Songbird's ChildContainer/Reader owns the process and kills it when the
+    // track is dropped. FFmpeg emits raw 48 kHz stereo f32 PCM for Songbird.
+    let child = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-reconnect",
+            "1",
+            "-reconnect_streamed",
+            "1",
+            "-reconnect_at_eof",
+            "1",
+            "-reconnect_delay_max",
+            "10",
+            "-user_agent",
+            "MisTersRadioBot/0.2",
+            "-i",
+        ])
+        .arg(stream_url)
+        .args([
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("FFmpeg não está instalado ou não conseguiu iniciar")?;
+
+    Ok(Input::float_pcm(true, Reader::from(child)))
 }
 
 fn spawn_stream_recovery(
@@ -201,20 +249,49 @@ impl Handler {
             HttpRequest::new(client, stream_url).into()
         };
 
-        // Do not hold the voice-call mutex while awaiting network I/O. Preparing
-        // the lazy input here makes invalid streams fail before we report success.
+        // Do not hold the voice-call mutex while awaiting network I/O. Prepare
+        // the Symphonia source first; incompatible codecs get an FFmpeg fallback.
         let track = {
             let mut call = call_lock.lock().await;
             call.stop();
             call.play_input(source)
         };
-        tokio::time::timeout(
+        let preparation = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             track.make_playable_async(),
         )
-        .await
-        .context("Tempo limite ao preparar o stream da estação")?
-        .with_context(|| format!("Não foi possível inicializar o áudio de {}", radio.name))?;
+        .await;
+
+        let symphonia_error = match preparation {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(format!("{error:#}")),
+            Err(error) => Some(format!("timeout: {error}")),
+        };
+
+        let track = if let Some(symphonia_error) = symphonia_error {
+            warn!(
+                station = %radio.name,
+                error = %symphonia_error,
+                "Symphonia não conseguiu preparar o stream; tentando FFmpeg"
+            );
+            let fallback_source = ffmpeg_input(&stream_url)?;
+            let fallback_track = {
+                let mut call = call_lock.lock().await;
+                call.stop();
+                call.play_input(fallback_source)
+            };
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                fallback_track.make_playable_async(),
+            )
+            .await
+            .context("Tempo limite ao preparar o stream com FFmpeg")?
+            .with_context(|| format!("FFmpeg também não conseguiu inicializar {}", radio.name))?;
+            info!(station = %radio.name, "Stream preparado pelo fallback FFmpeg");
+            fallback_track
+        } else {
+            track
+        };
 
         let _ = track.add_event(
             Event::Track(TrackEvent::Error),
