@@ -1,4 +1,5 @@
 mod config;
+mod horror_radio;
 mod permissions;
 mod podcast;
 mod radio;
