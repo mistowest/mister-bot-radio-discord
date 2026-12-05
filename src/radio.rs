@@ -49,8 +49,8 @@ fn is_hls_url(url: &str) -> bool {
 }
 
 fn ffmpeg_input(stream_url: &str) -> anyhow::Result<Input> {
-    // Songbird's ChildContainer/Reader owns the process and kills it when the
-    // track is dropped. FFmpeg emits raw 48 kHz stereo f32 PCM for Songbird.
+    // Songbird's ChildContainer owns the process and kills it when the track
+    // is dropped. RawAdapter wraps FFmpeg's 48 kHz stereo f32 PCM for Symphonia.
     let child = Command::new("ffmpeg")
         .args([
             "-nostdin",
