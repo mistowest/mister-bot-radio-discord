@@ -25,7 +25,7 @@ Decisões aplicadas:
 - Chamar `TrackHandle::make_playable_async` antes de confirmar sucesso, para capturar erros de inicialização no próprio comando.
 - Não manter o mutex da chamada de voz bloqueado durante a preparação assíncrona do stream.
 - Se Symphonia falhar ou exceder o timeout, iniciar FFmpeg como fallback. O processo gera PCM float estéreo a 48 kHz.
-- Integrar o processo ao Songbird com `Reader` e `Input::float_pcm`; o `Reader` usa `ChildContainer`, que encerra o processo ao descartar a faixa.
+- Integrar o processo ao Songbird com `RawAdapter` e `ChildContainer`: `ReadOnlySource` envolve a saída do processo e `RawAdapter` adiciona o cabeçalho PCM que o decodificador do Songbird espera. O `ChildContainer` encerra o processo ao descartar a faixa.
 
 Referências:
 - Songbird — [input module](https://docs.rs/songbird/0.6.1/songbird/input/index.html)
@@ -35,7 +35,7 @@ Referências:
 - Symphonia — [recursos de codecs e formatos na série 0.5](https://docs.rs/crate/symphonia/0.5.5/features)
 - Symphonia AAC — [suporte ao perfil AAC-LC](https://docs.rs/crate/symphonia-codec-aac/0.5.5)
 - Songbird — [ChildContainer](https://docs.rs/songbird/0.6.1/songbird/input/struct.ChildContainer.html)
-- Songbird — [Reader](https://docs.rs/songbird/0.6.1/songbird/input/reader/enum.Reader.html)
+- Songbird — [RawAdapter](https://docs.rs/songbird/0.6.1/songbird/input/struct.RawAdapter.html)
 - FFmpeg — [codecs](https://ffmpeg.org/ffmpeg-codecs.html)
 
 ## 3. Radio Browser
