@@ -358,11 +358,11 @@ impl Handler {
                     )
                 };
 
+                if let Err(error) = self.store.set_active(&radio) {
+                    warn!(%error, "Não foi possível persistir a rádio selecionada");
+                }
                 match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
                     Ok(()) => {
-                        if let Err(error) = self.store.set_active(&radio) {
-                            warn!(%error, "Não foi possível persistir a rádio ativa");
-                        }
                         let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("📻 Transmitindo **{}**{}. O bot permanecerá conectado à call.", radio.name, suffix))).await;
                     }
                     Err(error) => {
@@ -388,9 +388,23 @@ impl Handler {
                     .unwrap_or_else(|| "Nenhuma estação está transmitindo.".into());
                 Self::respond(&command, ctx, message).await;
             }
-            "entrar" | "reconectar" => match Self::join_configured_channel(ctx, &self.config).await {
-                Ok(()) => Self::respond(&command, ctx, "Conexão de voz solicitada para o canal configurado.").await,
-                Err(error) => Self::respond(&command, ctx, format!("Falha na conexão: {error}")).await,
+            "entrar" | "reconectar" => {
+                let radio = self.current_station.read().await.clone()
+                    .or_else(|| self.store.active().ok().flatten());
+                if let Some(radio) = radio {
+                    match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
+                        Ok(()) => Self::respond(&command, ctx, format!("Conectado ao canal configurado. Transmissão de **{}** retomada.", radio.name)).await,
+                        Err(error) => {
+                            spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio);
+                            Self::respond(&command, ctx, format!("Não foi possível retomar a transmissão: {error}. Vou tentar novamente automaticamente.")).await;
+                        }
+                    }
+                } else {
+                    match Self::join_configured_channel(ctx, &self.config).await {
+                        Ok(()) => Self::respond(&command, ctx, "Conexão de voz solicitada para o canal configurado.").await,
+                        Err(error) => Self::respond(&command, ctx, format!("Falha na conexão: {error}")).await,
+                    }
+                }
             },
             _ => Self::respond(&command, ctx, "Comando não reconhecido.").await,
         }
