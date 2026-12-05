@@ -16,7 +16,7 @@ use serenity::{
 };
 use songbird::{
     events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent},
-    input::{reader::Reader, HlsRequest, HttpRequest, Input},
+    input::{core::io::ReadOnlySource, ChildContainer, HlsRequest, HttpRequest, Input, RawAdapter},
 };
 use std::{
     process::{Command, Stdio},
@@ -90,7 +90,8 @@ fn ffmpeg_input(stream_url: &str) -> anyhow::Result<Input> {
         .spawn()
         .context("FFmpeg não está instalado ou não conseguiu iniciar")?;
 
-    Ok(Input::float_pcm(true, Reader::from(child)))
+    let child_source = ReadOnlySource::new(ChildContainer::from(child));
+    Ok(RawAdapter::new(child_source, 48_000, 2).into())
 }
 
 fn spawn_stream_recovery(
