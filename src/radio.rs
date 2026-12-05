@@ -20,10 +20,69 @@ use songbird::{
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
+ 
+fn stream_http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("MisTersRadioBot/0.2")
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .pool_max_idle_per_host(2)
+                .build()
+                .expect("Não foi possível inicializar o cliente HTTP de áudio")
+        })
+        .clone()
+}
+
+fn is_hls_url(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    path.ends_with(".m3u8")
+}
+
+fn spawn_stream_recovery(
+    ctx: Context,
+    config: Arc<Config>,
+    current: Arc<RwLock<Option<Radio>>>,
+    radio: Radio,
+) {
+    tokio::spawn(async move {
+        let mut attempt = 0_u32;
+        loop {
+            if current.read().await.as_ref() != Some(&radio) {
+                return;
+            }
+
+            let delay = 3_u64.saturating_mul(1_u64 << attempt.min(4));
+            warn!(
+                station = %radio.name,
+                retry_in_seconds = delay,
+                "Agendando recuperação do stream"
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+
+            if current.read().await.as_ref() != Some(&radio) {
+                return;
+            }
+
+            match Handler::play_station(&ctx, &config, &current, radio.clone()).await {
+                Ok(()) => {
+                    info!(station = %radio.name, "Stream recuperado e pronto para reprodução");
+                    return;
+                }
+                Err(error) => {
+                    error!(%error, station = %radio.name, "Falha ao recuperar stream; nova tentativa será agendada");
+                    attempt = attempt.saturating_add(1);
+                }
+            }
+        }
+    });
+}
 
 pub struct Handler {
     config: Arc<Config>,
@@ -129,25 +188,39 @@ impl Handler {
         let manager = songbird::get(ctx).await.context("Songbird não inicializado")?.clone();
         let guild = GuildId::new(config.guild_id);
         let call_lock = manager.get(guild).context("Conexão de voz não ficou disponível")?;
-        let mut call = call_lock.lock().await;
-        call.stop();
+
+        // Mark the new station before stopping the previous track. A delayed error
+        // from the old track must never restart an outdated station.
+        *current.write().await = Some(radio.clone());
+
         let stream_url = radio.stream_url.clone();
-        let client = reqwest::Client::builder()
-            .user_agent("MisTer-Radio/0.1")
-            .build()
-            .context("Não foi possível criar o cliente HTTP do stream")?;
-        // Songbird 0.6.1 oferece HttpRequest e HlsRequest; a função ffmpeg()
-        // não faz parte da API dessa versão.
-        let source: Input = if stream_url.to_ascii_lowercase().contains(".m3u8") {
+        let client = stream_http_client();
+        let source: Input = if radio.is_hls || is_hls_url(&stream_url) {
             HlsRequest::new(client, stream_url).into()
         } else {
             HttpRequest::new(client, stream_url).into()
         };
-        let track = call.play_input(source);
-        *current.write().await = Some(radio);
+
+        // Do not hold the voice-call mutex while awaiting network I/O. Preparing
+        // the lazy input here makes invalid streams fail before we report success.
+        let track = {
+            let mut call = call_lock.lock().await;
+            call.stop();
+            call.play_input(source)
+        };
+        track
+            .make_playable_async()
+            .await
+            .with_context(|| format!("Não foi possível inicializar o áudio de {}", radio.name))?;
+
         let _ = track.add_event(
             Event::Track(TrackEvent::Error),
-            StreamRecovery { ctx: ctx.clone(), config: Arc::new(config.clone()), current: current.clone() },
+            StreamRecovery {
+                ctx: ctx.clone(),
+                config: Arc::new(config.clone()),
+                current: current.clone(),
+                radio,
+            },
         );
         Ok(())
     }
@@ -157,26 +230,45 @@ impl Handler {
             .filter(|option| option.name == "estacao")
             .map(|option| option.value.trim())
             .unwrap_or("");
-        let choices = match self.browser.search_brazil(query).await {
-            Ok(stations) => stations.into_iter().filter(|station| {
-                !station.stationuuid.is_empty() && !station.name.trim().is_empty()
-                    && station.lastcheckok != 0 && !station.stream_url().trim().is_empty()
-            }).take(25).collect::<Vec<_>>(),
-            Err(error) => {
-                warn!(%error, "Falha na busca de rádios para autocomplete");
-                Vec::new()
-            }
-        };
-
+        let normalized_query = query.to_lowercase();
         let mut response = CreateAutocompleteResponse::new();
-        for station in choices {
-            response = response.add_string_choice(station.label(), station.stationuuid);
+        let mut count = 0_usize;
+
+        // Locally registered stations are searchable and playable from /radio too.
+        if let Ok(local_stations) = self.store.list() {
+            for radio in local_stations.into_iter().filter(|radio| {
+                normalized_query.is_empty()
+                    || radio.name.to_lowercase().contains(&normalized_query)
+            }).take(25) {
+                let label = format!("{} · local", radio.name.chars().take(88).collect::<String>());
+                response = response.add_string_choice(label, format!("local:{}", radio.name));
+                count += 1;
+            }
         }
-        if let Err(error) = command.create_response(&ctx.http, CreateInteractionResponse::Autocomplete(response)).await {
+
+        if count < 25 {
+            match self.browser.search_brazil(query).await {
+                Ok(stations) => {
+                    for station in stations.into_iter().filter(|station| {
+                        !station.stationuuid.is_empty()
+                            && !station.name.trim().is_empty()
+                            && station.lastcheckok != 0
+                            && !station.stream_url().trim().is_empty()
+                    }).take(25 - count) {
+                        response = response.add_string_choice(station.label(), station.stationuuid);
+                    }
+                }
+                Err(error) => warn!(%error, "Falha na busca de rádios para autocomplete"),
+            }
+        }
+
+        if let Err(error) = command.create_response(
+            &ctx.http,
+            CreateInteractionResponse::Autocomplete(response),
+        ).await {
             warn!(%error, "Falha ao responder autocomplete de rádios");
         }
     }
-
     async fn handle_command(&self, ctx: &Context, command: CommandInteraction) {
         if !self.authorized(&command).await {
             Self::respond(&command, ctx, "Você não tem permissão para controlar a rádio. É necessário ser administrador ou possuir o cargo autorizado.").await;
@@ -201,7 +293,12 @@ impl Handler {
                     Self::respond(&command, ctx, "Informe um nome e uma URL HTTP/HTTPS válida.").await;
                     return;
                 }
-                match self.store.add(&Radio { name: name.clone(), stream_url: url }) {
+                let radio = Radio {
+                    name: name.clone(),
+                    is_hls: is_hls_url(&url),
+                    stream_url: url,
+                };
+                match self.store.add(&radio) {
                     Ok(()) => Self::respond(&command, ctx, format!("Estação **{name}** cadastrada no catálogo local.")).await,
                     Err(error) => Self::respond(&command, ctx, format!("Não foi possível salvar: {error}")).await,
                 }
@@ -211,45 +308,71 @@ impl Handler {
                     warn!(%error, "Não foi possível adiar a resposta de /radio");
                     return;
                 }
-                let uuid = Self::option_string(&command, "estacao").unwrap_or_default();
-                if uuid.trim().is_empty() {
+                let selected = Self::option_string(&command, "estacao").unwrap_or_default();
+                if selected.trim().is_empty() {
                     let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Escolha uma estação na lista de sugestões do comando.")).await;
                     return;
                 }
-                let station = match self.browser.station_by_uuid(&uuid).await {
-                    Ok(station) => station,
-                    Err(error) => {
-                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não consegui recuperar essa rádio no Radio Browser: {error}"))).await;
+
+                let (radio, suffix) = if let Some(local_name) = selected.strip_prefix("local:") {
+                    match self.store.get(local_name) {
+                        Ok(Some(radio)) => (radio, String::new()),
+                        Ok(None) => {
+                            let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("A estação local não existe mais. Pesquise novamente com /radio.")).await;
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Erro ao consultar o catálogo local: {error}"))).await;
+                            return;
+                        }
+                    }
+                } else {
+                    let station = match self.browser.station_by_uuid(&selected).await {
+                        Ok(station) => station,
+                        Err(error) => {
+                            let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não consegui recuperar essa rádio no Radio Browser: {error}"))).await;
+                            return;
+                        }
+                    };
+                    let stream = station.stream_url().trim().to_string();
+                    if !(stream.starts_with("https://") || stream.starts_with("http://")) {
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Essa estação não possui um endereço de transmissão válido. Escolha outra rádio.")).await;
                         return;
                     }
+                    let browser = self.browser.clone();
+                    let station_uuid = station.stationuuid.clone();
+                    tokio::spawn(async move { browser.register_click(&station_uuid).await; });
+                    let place = if station.state.trim().is_empty() { station.country.clone() } else { station.state.clone() };
+                    let suffix = if place.trim().is_empty() { String::new() } else { format!(" · {place}") };
+                    (
+                        Radio {
+                            name: station.name,
+                            stream_url: stream.clone(),
+                            is_hls: station.hls != 0 || is_hls_url(&stream),
+                        },
+                        suffix,
+                    )
                 };
-                let stream = station.stream_url().trim().to_string();
-                if !(stream.starts_with("https://") || stream.starts_with("http://")) {
-                    let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Essa estação não possui um endereço de transmissão válido. Escolha outra rádio.")).await;
-                    return;
-                }
-                let browser = self.browser.clone();
-                let station_uuid = station.stationuuid.clone();
-                tokio::spawn(async move { browser.register_click(&station_uuid).await; });
-                let radio = Radio { name: station.name.clone(), stream_url: stream };
+
                 match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
                     Ok(()) => {
                         if let Err(error) = self.store.set_active(&radio) {
                             warn!(%error, "Não foi possível persistir a rádio ativa");
                         }
-                        let place = if station.state.trim().is_empty() { station.country.clone() } else { station.state.clone() };
-                        let suffix = if place.trim().is_empty() { String::new() } else { format!(" · {place}") };
                         let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("📻 Transmitindo **{}**{}. O bot permanecerá conectado à call.", radio.name, suffix))).await;
                     }
-                    Err(error) => { let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar a rádio: {error}"))).await; },
+                    Err(error) => {
+                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio.clone());
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar a rádio agora: {error}. Vou tentar recuperar o stream automaticamente."))).await;
+                    }
                 }
             }
             "parar" => {
+                *self.current_station.write().await = None;
                 let manager = songbird::get(ctx).await.expect("Songbird").clone();
                 if let Some(call) = manager.get(GuildId::new(self.config.guild_id)) {
                     call.lock().await.stop();
                 }
-                *self.current_station.write().await = None;
                 if let Err(error) = self.store.clear_active() {
                     warn!(%error, "Não foi possível limpar a rádio persistida");
                 }
@@ -305,8 +428,9 @@ impl Handler {
                         let radio = current.read().await.clone()
                             .or_else(|| store.active().ok().flatten());
                         if let Some(radio) = radio {
-                            if let Err(error) = Self::play_station(&ctx, &config, &current, radio).await {
+                            if let Err(error) = Self::play_station(&ctx, &config, &current, radio.clone()).await {
                                 error!(%error, "Falha ao retomar a transmissão após reconexão");
+                                spawn_stream_recovery(ctx.clone(), config.clone(), current.clone(), radio);
                             }
                         }
                     }
@@ -321,7 +445,10 @@ impl Handler {
             Ok(Some(radio)) => {
                 match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
                     Ok(()) => info!(station = %radio.name, "Rádio anterior restaurada"),
-                    Err(error) => error!(%error, "Não foi possível restaurar a rádio anterior"),
+                    Err(error) => {
+                        error!(%error, "Não foi possível restaurar a rádio anterior");
+                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio);
+                    },
                 }
             }
             Ok(None) => info!("Nenhuma rádio anterior para restaurar"),
@@ -334,23 +461,18 @@ struct StreamRecovery {
     ctx: Context,
     config: Arc<Config>,
     current: Arc<RwLock<Option<Radio>>>,
+    radio: Radio,
 }
 
 #[async_trait]
 impl VoiceEventHandler for StreamRecovery {
     async fn act(&self, _event: &EventContext<'_>) -> Option<Event> {
-        let ctx = self.ctx.clone();
-        let config = self.config.clone();
-        let current = self.current.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            if let Some(radio) = current.read().await.clone() {
-                warn!(station = %radio.name, "A faixa de rádio reportou erro; tentando reiniciar o stream");
-                if let Err(error) = Handler::play_station(&ctx, &config, &current, radio).await {
-                    error!(%error, "Falha ao recuperar o stream com erro");
-                }
-            }
-        });
+        spawn_stream_recovery(
+            self.ctx.clone(),
+            self.config.clone(),
+            self.current.clone(),
+            self.radio.clone(),
+        );
         None
     }
 }
