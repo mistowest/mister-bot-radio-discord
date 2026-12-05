@@ -87,6 +87,10 @@ impl RadioBrowser {
     }
 
     pub async fn station_by_uuid(&self, uuid: &str) -> Result<Station> {
+        anyhow::ensure!(
+            uuid.len() == 36 && uuid.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-'),
+            "UUID de estação inválido"
+        );
         let response = self.client
             .get(format!("{API_BASE}/json/stations/byuuid/{uuid}"))
             .send().await
