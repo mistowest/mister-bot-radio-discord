@@ -1,64 +1,85 @@
 # MisTers Radio Bot
 
-Bot de rádio contínua para um servidor Discord. O núcleo de conexão e voz é escrito em Rust; as regras de autorização são executadas em Lua; o estado e o catálogo manual são persistidos em SQLite.
+Bot de rádio contínua para um servidor Discord. O núcleo de conexão, voz e reprodução é escrito em Rust; as regras de autorização são executadas em Lua; o estado e o catálogo manual são persistidos em SQLite.
 
 ## Funcionalidades
 
 - Pesquisa estações brasileiras usando a API pública Radio Browser.
-- O comando /radio oferece autocomplete: digite parte do nome e escolha uma das até 25 estações retornadas pelo catálogo.
-- Pesquisa padrão retorna estações brasileiras populares; cada nova consulta é feita sob demanda.
-- O bot entra no canal de voz configurado ao iniciar e restaura a última estação salva.
-- Verificação periódica da presença na call, com tentativa de reconexão e retomada da estação quando a conexão desaparece.
+- O comando `/radio` oferece autocomplete com até 25 opções, combinando estações online do catálogo e estações cadastradas localmente.
+- Estações locais adicionadas com `/radio_add` também podem ser pesquisadas e reproduzidas pelo próprio `/radio`.
+- Usa `url_resolved` e o indicador `hls` do Radio Browser para escolher o tipo de entrada correto.
+- Prepara e valida o stream com Songbird antes de informar que a transmissão começou.
+- Mantém o bot no canal de voz configurado e restaura a última estação após reinicialização.
+- Recupera falhas de stream com espera progressiva (3, 6, 12, 24 e até 48 segundos), sem reiniciar em loop rápido.
+- Verifica periodicamente a conexão de voz e tenta reconectar.
 - Controle restrito a administradores ou aos cargos configurados.
-- Cadastro opcional de streams próprios no SQLite.
+- SQLite em WAL, com migração automática do banco existente sem apagar rádios cadastradas.
 
 ## Tecnologia
 
 - Rust, Serenity 0.12 e Songbird 0.6.1.
+- Songbird 0.6.1 inclui suporte ao protocolo DAVE exigido pelo Discord para conexões de voz atuais.
+- Symphonia para decodificação de MP3, AAC, MP1/MP2, ALAC, FLAC, Vorbis, PCM e formatos de contêiner comuns.
 - Radio Browser API para catálogo e descoberta de streams.
 - Lua 5.4 via mlua para regras de autorização.
 - SQLite para estado da rádio e catálogo manual.
-- Docker Compose com política de reinício.
+- Docker multi-stage com cache de dependências e Compose com política de reinício.
 
 ## Configuração
 
-1. Copie .env.example para .env.
-2. Preencha DISCORD_TOKEN e GUILD_ID.
-3. Confira VOICE_CHANNEL_ID.
-4. Preencha AUTHORIZED_ROLE_IDS com IDs de cargos separados por vírgula. Administradores sempre podem controlar o bot.
-5. Inicie com docker compose up -d --build.
+1. Copie `.env.example` para `.env`.
+2. Preencha `DISCORD_TOKEN` e `GUILD_ID`.
+3. Confira `VOICE_CHANNEL_ID`.
+4. Preencha `AUTHORIZED_ROLE_IDS` com IDs de cargos separados por vírgula. Administradores sempre podem controlar o bot.
+5. Inicie com `docker compose up -d --build`.
 
-No Discord Developer Portal, convide o bot com os escopos bot e applications.commands, e permissões View Channels, Connect e Speak. O Gateway usa Guilds e Guild Voice States.
+No Discord Developer Portal, convide o bot com os escopos `bot` e `applications.commands`, e permissões View Channels, Connect e Speak. O Gateway usa os intents Guilds e Guild Voice States.
 
 ## Comandos
 
-- /radio estacao: pesquisa e seleciona uma rádio brasileira pelo autocomplete.
-- /radios lista rádios cadastradas manualmente.
-- /radio_add nome: url: salva uma URL direta no catálogo local.
-- /parar interrompe o áudio, mas mantém o bot conectado.
-- /tocando mostra a estação atual.
-- /entrar ou /reconectar solicita conexão ao canal configurado.
+- `/radio estacao`: pesquisa e seleciona uma estação brasileira ou cadastrada localmente.
+- `/radios`: lista rádios cadastradas manualmente.
+- `/radio_add nome url`: salva uma URL HTTP/HTTPS direta no catálogo local. Nomes têm limite de 80 caracteres.
+- `/parar`: interrompe o áudio, mas mantém o bot conectado.
+- `/tocando`: mostra a estação selecionada/em recuperação.
+- `/entrar` ou `/reconectar`: solicita conexão ao canal configurado.
 
-O autocomplete do Discord aceita no máximo 25 opções por interação. Isso é apenas o limite da lista exibida: o bot consulta novamente o Radio Browser conforme o texto digitado, então não fica limitado a 25 rádios no catálogo brasileiro.
+O autocomplete do Discord aceita no máximo 25 opções por interação. O bot consulta o Radio Browser conforme o texto digitado e combina os resultados com as estações locais correspondentes.
 
-## Como a busca funciona
+## Busca e reprodução
 
-O bot consulta https://all.api.radio-browser.info/json/stations/search com countrycode=BR, hidebroken=true, ordenação por popularidade e limite de 25 resultados. O host all.api.radio-browser.info é usado para distribuir as consultas entre os servidores disponíveis. Ao selecionar uma estação, o bot recupera o stream pelo UUID e registra o clique na API.
+A busca usa `https://all.api.radio-browser.info`, o endpoint distribuído recomendado pelo projeto Radio Browser. As consultas têm timeout, identificação HTTP própria e repetição limitada para erros transitórios e respostas HTTP 429/5xx.
 
-O catálogo é colaborativo. Algumas estações podem ter streams temporariamente indisponíveis, mesmo quando aparecem como saudáveis na API. Nesses casos, escolha outra estação ou cadastre um stream alternativo com /radio_add.
+O catálogo é colaborativo e não garante que um stream esteja disponível no momento da reprodução. O campo `url_resolved` é preferido porque o Radio Browser o utiliza para resolver playlists e redirecionamentos. O campo `hls` é persistido junto à estação para selecionar HLS mesmo quando a URL não termina em `.m3u8`.
+
+A reprodução usa `HttpRequest` ou `HlsRequest` do Songbird. O cliente HTTP do stream é reutilizado para manter o pool de conexões. Antes de confirmar a reprodução, o bot chama `make_playable_async` para detectar falhas de inicialização; falhas posteriores disparam recuperação com backoff exponencial limitado.
 
 ## Persistência e disponibilidade
 
-O SQLite mantém a última rádio selecionada entre reinicializações. O Docker Compose usa restart: unless-stopped; isso reinicia o processo/container, mas não substitui a disponibilidade do VPS nem garante que o provedor da rádio permaneça online.
+O SQLite mantém a última rádio selecionada entre reinicializações. A inicialização aplica migrações aditivas para armazenar o tipo de stream HLS, preservando os dados anteriores. O banco usa WAL e sincronização NORMAL para reduzir contenção e custo de escrita em um bot de instância única.
 
-A rotina de watchdog verifica a conexão de voz periodicamente e tenta entrar novamente se o bot deixar de estar no canal. Falhas do próprio stream podem exigir a seleção de outra estação; a recuperação automática do canal não significa garantia de disponibilidade de terceiros.
+O Compose usa `restart: unless-stopped`; isso reinicia o processo/container, mas não substitui a disponibilidade do VPS nem garante que o provedor da rádio permaneça online. O watchdog verifica a conexão Discord a cada 20 segundos. A recuperação do stream é independente da recuperação da conexão de voz.
+
+## Docker e compilação
+
+O Dockerfile compila as dependências numa camada separada de `src/`. Assim, alterações no código do bot não invalidam a camada de dependências. O CI usa cache de compilação Rust e executa `cargo test --all-targets`.
+
+Primeira compilação pode ser demorada porque Songbird, Serenity, Lua vendorizada e codecs são compilados. Compilações seguintes devem reaproveitar a camada de dependências enquanto `Cargo.toml` e a imagem base permanecerem iguais.
 
 ## Desenvolvimento
 
-Execute cargo fmt --check, cargo check e cargo test antes de publicar uma versão.
+Execute:
 
-Status: integração publicada no repositório, ainda precisa passar por build/CI e teste real em um servidor Discord antes de ser considerada pronta para produção.
+```bash
+cargo fmt --all
+cargo test --all-targets
+```
+
+A aprovação do CI confirma compilação e testes automatizados. Ainda é necessário validar o áudio real no Discord com streams de diferentes codecs, HTTP/HTTPS e HLS antes de declarar a implantação pronta para produção.
 
 ## Segurança
 
-Não publique o token. O arquivo .env é ignorado pelo Git. Use streams que você tem autorização para retransmitir.
+- Nunca publique o token do bot.
+- O arquivo `.env` é ignorado pelo Git.
+- Use URLs de streams que você tem autorização para retransmitir.
+- Restrinja o acesso aos comandos por meio de `AUTHORIZED_ROLE_IDS`; não conceda Administrator ao bot.
