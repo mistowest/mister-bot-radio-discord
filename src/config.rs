@@ -14,9 +14,14 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Result<Self> {
         dotenvy::dotenv().ok();
-        let token = env::var("DISCORD_TOKEN").context("DISCORD_TOKEN não definido")?;
+        let token = env::var("DISCORD_TOKEN")
+            .context("DISCORD_TOKEN não definido")?
+            .trim()
+            .to_string();
         let guild_id = parse("GUILD_ID")?;
         let voice_channel_id = parse("VOICE_CHANNEL_ID")?;
+        anyhow::ensure!(guild_id != 0, "GUILD_ID não pode ser zero");
+        anyhow::ensure!(voice_channel_id != 0, "VOICE_CHANNEL_ID não pode ser zero");
         let authorized_role_ids = env::var("AUTHORIZED_ROLE_IDS")
             .unwrap_or_default()
             .split(',')
@@ -24,8 +29,7 @@ impl Config {
             .map(|value| u64::from_str(value.trim()).context("ID inválido em AUTHORIZED_ROLE_IDS"))
             .collect::<Result<Vec<_>>>()?;
 
-        anyhow::ensure!(!token.trim().is_empty(), "DISCORD_TOKEN está vazio");
-        anyhow::ensure!(!authorized_role_ids.is_empty(), "Configure ao menos um cargo em AUTHORIZED_ROLE_IDS");
+        anyhow::ensure!(!token.is_empty(), "DISCORD_TOKEN está vazio");
 
         Ok(Self {
             token,
