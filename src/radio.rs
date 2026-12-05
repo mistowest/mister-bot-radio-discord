@@ -208,10 +208,13 @@ impl Handler {
             call.stop();
             call.play_input(source)
         };
-        track
-            .make_playable_async()
-            .await
-            .with_context(|| format!("Não foi possível inicializar o áudio de {}", radio.name))?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            track.make_playable_async(),
+        )
+        .await
+        .context("Tempo limite ao preparar o stream da estação")?
+        .with_context(|| format!("Não foi possível inicializar o áudio de {}", radio.name))?;
 
         let _ = track.add_event(
             Event::Track(TrackEvent::Error),
