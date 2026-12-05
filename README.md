@@ -62,7 +62,7 @@ O Compose usa `restart: unless-stopped`; isso reinicia o processo/container, mas
 
 ## Docker e compilação
 
-O Dockerfile compila as dependências numa camada separada de `src/`. Assim, alterações no código do bot não invalidam a camada de dependências. O CI usa cache de compilação Rust e executa `cargo test --all-targets`.
+O Dockerfile compila as dependências numa camada separada de `src/`. Assim, alterações no código do bot não invalidam a camada de dependências. O CI usa cache de compilação Rust, cancela execuções antigas quando há um novo push e executa `cargo test --all-targets`. O processo trata SIGTERM e Ctrl+C, encerra os shards do Discord e aguarda o fechamento antes de sair.
 
 Primeira compilação pode ser demorada porque Songbird, Serenity, Lua vendorizada e codecs são compilados. Compilações seguintes devem reaproveitar a camada de dependências enquanto `Cargo.toml` e a imagem base permanecerem iguais.
 
