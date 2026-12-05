@@ -60,8 +60,6 @@ pub async fn latest_episode(source: &'static PodcastSource) -> Result<PodcastEpi
     let audio_url = entry.links.iter()
         .find(|link| link.rel.as_deref() == Some("enclosure"))
         .map(|link| link.href.clone())
-        .or_else(|| entry.media.objects.iter().flat_map(|media| media.content.iter())
-            .find_map(|content| content.url.as_ref().map(ToString::to_string)))
         .ok_or_else(|| anyhow!("O episódio mais recente de {} não possui áudio anexado no RSS", source.name))?;
 
     if !(audio_url.starts_with("https://") || audio_url.starts_with("http://")) {
