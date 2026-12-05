@@ -53,7 +53,7 @@ A busca usa `https://all.api.radio-browser.info`, o endpoint distribuído recome
 
 O catálogo é colaborativo e não garante que um stream esteja disponível no momento da reprodução. O campo `url_resolved` é preferido porque o Radio Browser o utiliza para resolver playlists e redirecionamentos. O campo `hls` é persistido junto à estação para selecionar HLS mesmo quando a URL não termina em `.m3u8`.
 
-A reprodução tenta primeiro `HttpRequest` ou `HlsRequest` do Songbird. O cliente HTTP do stream é reutilizado para manter o pool de conexões. Antes de confirmar a reprodução, o bot chama `make_playable_async` para detectar falhas de inicialização. Se Symphonia não conseguir decodificar o stream (por exemplo, HE-AAC/AAC+), o bot inicia FFmpeg e entrega PCM float ao Songbird por meio de `Reader`/`ChildContainer`; o processo é encerrado quando a faixa é descartada. Falhas posteriores disparam recuperação com backoff exponencial limitado.
+A reprodução tenta primeiro `HttpRequest` ou `HlsRequest` do Songbird. O cliente HTTP do stream é reutilizado para manter o pool de conexões. Antes de confirmar a reprodução, o bot chama `make_playable_async` para detectar falhas de inicialização. Se Symphonia não conseguir decodificar o stream (por exemplo, HE-AAC/AAC+), o bot inicia FFmpeg e entrega PCM float ao Songbird por meio de `RawAdapter`/`ChildContainer`; o processo é encerrado quando a faixa é descartada. Falhas posteriores disparam recuperação com backoff exponencial limitado.
 
 ## Persistência e disponibilidade
 
