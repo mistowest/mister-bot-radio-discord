@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use mlua::{Lua, Table};
+use mlua::Lua;
 
 pub struct RuleEngine {
     lua: Lua,
