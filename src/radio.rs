@@ -126,7 +126,7 @@ fn spawn_stream_recovery(
                     return;
                 }
                 Err(error) => {
-                    error!(%error, station = %radio.name, "Falha ao recuperar stream; nova tentativa será agendada");
+                    error!(error = %format!("{error:#}"), station = %radio.name, "Falha ao recuperar stream; nova tentativa será agendada");
                     attempt = attempt.saturating_add(1);
                 }
             }
@@ -461,7 +461,7 @@ impl Handler {
                     }
                     Err(error) => {
                         spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio.clone(), false);
-                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar a rádio agora: {error}. Vou tentar recuperar o stream automaticamente."))).await;
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar a rádio agora: {error:#}. Vou tentar recuperar o stream automaticamente."))).await;
                     }
                 }
             }
@@ -541,7 +541,7 @@ impl Handler {
                             .or_else(|| store.active().ok().flatten());
                         if let Some(radio) = radio {
                             if let Err(error) = Self::play_station(&ctx, &config, &current, radio.clone(), false).await {
-                                error!(%error, "Falha ao retomar a transmissão após reconexão");
+                                error!(error = %format!("{error:#}"), "Falha ao retomar a transmissão após reconexão");
                                 spawn_stream_recovery(ctx.clone(), config.clone(), current.clone(), radio, false);
                             }
                         }
@@ -558,7 +558,7 @@ impl Handler {
                 match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
                     Ok(()) => info!(station = %radio.name, "Rádio anterior restaurada"),
                     Err(error) => {
-                        error!(%error, "Não foi possível restaurar a rádio anterior");
+                        error!(error = %format!("{error:#}"), "Não foi possível restaurar a rádio anterior");
                         spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
                     },
                 }
