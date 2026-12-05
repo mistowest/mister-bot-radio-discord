@@ -13,7 +13,7 @@ use serenity::{
     },
     async_trait,
 };
-use songbird::input::HttpRequest;
+use songbird::{events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent}, input::HttpRequest};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -128,8 +128,12 @@ impl Handler {
         let mut call = call_lock.lock().await;
         call.stop();
         let source = HttpRequest::new(reqwest::Client::new(), radio.stream_url.clone());
-        call.play_input(source.into());
+        let track = call.play_input(source.into());
         *current.write().await = Some(radio);
+        let _ = track.add_event(
+            Event::Track(TrackEvent::Error),
+            StreamRecovery { ctx: ctx.clone(), config: Arc::new(config.clone()), current: current.clone() },
+        );
         Ok(())
     }
 
@@ -308,6 +312,31 @@ impl Handler {
             Ok(None) => info!("Nenhuma rádio anterior para restaurar"),
             Err(error) => error!(%error, "Não foi possível ler o estado persistido"),
         }
+    }
+}
+
+struct StreamRecovery {
+    ctx: Context,
+    config: Arc<Config>,
+    current: Arc<RwLock<Option<Radio>>>,
+}
+
+#[async_trait]
+impl VoiceEventHandler for StreamRecovery {
+    async fn act(&self, _event: &EventContext<'_>) -> Option<Event> {
+        let ctx = self.ctx.clone();
+        let config = self.config.clone();
+        let current = self.current.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if let Some(radio) = current.read().await.clone() {
+                warn!(station = %radio.name, "A faixa de rádio reportou erro; tentando reiniciar o stream");
+                if let Err(error) = Handler::play_station(&ctx, &config, &current, radio).await {
+                    error!(%error, "Falha ao recuperar o stream com erro");
+                }
+            }
+        });
+        None
     }
 }
 
