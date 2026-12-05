@@ -5,6 +5,7 @@ Bot de rádio contínua para um servidor Discord. O núcleo de conexão, voz e r
 ## Funcionalidades
 
 - Pesquisa estações brasileiras usando a API pública Radio Browser.
+- Catálogo separado de podcasts de terror em português via feeds RSS; `/terror` reproduz o episódio mais recente e `/podcasts` lista as fontes disponíveis.
 - O comando `/radio` oferece autocomplete com até 25 opções, combinando estações online do catálogo e estações cadastradas localmente.
 - Estações locais adicionadas com `/radio_add` também podem ser pesquisadas e reproduzidas pelo próprio `/radio`.
 - Usa `url_resolved` e o indicador `hls` do Radio Browser para escolher o tipo de entrada correto.
@@ -41,6 +42,8 @@ No Discord Developer Portal, convide o bot com os escopos `bot` e `applications.
 - `/radio estacao`: pesquisa e seleciona uma estação brasileira ou cadastrada localmente.
 - `/radios`: lista rádios cadastradas manualmente.
 - `/radio_add nome url`: salva uma URL HTTP/HTTPS direta no catálogo local. Nomes têm limite de 80 caracteres.
+- `/podcasts`: lista os podcasts de terror em português integrados.
+- `/terror podcast`: busca o episódio mais recente do podcast selecionado no RSS e reproduz o áudio no canal de voz.
 - `/parar`: interrompe o áudio, mas mantém o bot conectado.
 - `/tocando`: mostra a estação selecionada/em recuperação.
 - `/entrar` ou `/reconectar`: solicita conexão ao canal configurado.
@@ -54,6 +57,10 @@ A busca usa `https://all.api.radio-browser.info`, o endpoint distribuído recome
 O catálogo é colaborativo e não garante que um stream esteja disponível no momento da reprodução. O campo `url_resolved` é preferido porque o Radio Browser o utiliza para resolver playlists e redirecionamentos. O campo `hls` é persistido junto à estação para selecionar HLS mesmo quando a URL não termina em `.m3u8`.
 
 A reprodução tenta primeiro `HttpRequest` ou `HlsRequest` do Songbird. O cliente HTTP do stream é reutilizado para manter o pool de conexões. Antes de confirmar a reprodução, o bot chama `make_playable_async` para detectar falhas de inicialização. Se Symphonia não conseguir decodificar o stream (por exemplo, HE-AAC/AAC+), o bot inicia FFmpeg e entrega PCM float ao Songbird por meio de `RawAdapter`/`ChildContainer`; o processo é encerrado quando a faixa é descartada. Falhas posteriores disparam recuperação com backoff exponencial limitado.
+
+## Podcasts de terror
+
+O catálogo inicial inclui **Frequência Anômala** e **Relatos do Além**, com feeds RSS públicos. O comando `/terror` consulta o feed no momento da solicitação, extrai o título e o endereço de áudio do enclosure do episódio mais recente e entrega o áudio ao mesmo pipeline de reprodução usado pelas rádios. Não são cadastradas páginas de podcast ou links de vídeo como se fossem streams. O catálogo fica separado do Radio Browser; novos feeds devem ser validados antes de serem adicionados.
 
 ## Persistência e disponibilidade
 
