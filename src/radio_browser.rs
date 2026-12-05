@@ -105,12 +105,7 @@ impl RadioBrowser {
                     ));
                 }
                 Ok(response) => {
-                    return Err(response
-                        .error_for_status()
-                        .context("Radio Browser retornou uma resposta HTTP inválida")?
-                        .json::<T>()
-                        .await
-                        .context("Resposta JSON inválida da Radio Browser")?);
+                    return Err(response.error_for_status().unwrap_err().into());
                 }
                 Err(error) => last_error = Some(error.into()),
             }
