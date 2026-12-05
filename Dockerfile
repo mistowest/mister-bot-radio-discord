@@ -17,7 +17,7 @@ RUN cargo build --release
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libopus0 \
+    ca-certificates ffmpeg libopus0 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home bot
 
