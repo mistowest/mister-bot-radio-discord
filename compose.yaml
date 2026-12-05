@@ -1,0 +1,21 @@
+services:
+  radio-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: misters-radio-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - radio-data:/app/data
+    init: true
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  radio-data:
