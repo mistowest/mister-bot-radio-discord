@@ -10,19 +10,21 @@ use serenity::{
 };
 use songbird::input::HttpRequest;
 use std::sync::Arc;
+use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
 pub struct Handler {
     config: Arc<Config>,
     store: Arc<RadioStore>,
     rules: RuleEngine,
+    current_station: RwLock<Option<String>>,
 }
 
 impl Handler {
     pub fn new(config: Arc<Config>, store: Arc<RadioStore>) -> Self {
         let rules = RuleEngine::load(&config.lua_rules_path)
             .expect("Não foi possível carregar lua/core.lua");
-        Self { config, store, rules }
+        Self { config, store, rules, current_station: RwLock::new(None) }
     }
 
     async fn register_commands(&self, ctx: &Context) {
@@ -129,6 +131,7 @@ impl Handler {
                     let mut call = call_lock.lock().await;
                     let source = HttpRequest::new(reqwest::Client::new(), radio.stream_url.clone());
                     call.play_input(source.into());
+                    *self.current_station.write().await = Some(radio.name.clone());
                     Self::respond(&command, ctx, format!("Transmitindo **{}**.", radio.name)).await;
                 } else {
                     Self::respond(&command, ctx, "A conexão de voz não ficou disponível.").await;
@@ -139,6 +142,7 @@ impl Handler {
                 if let Some(call) = manager.get(GuildId::new(self.config.guild_id)) {
                     call.lock().await.stop();
                 }
+                *self.current_station.write().await = None;
                 Self::respond(&command, ctx, "Transmissão interrompida.").await;
             }
             "radio_reconnect" => match self.join_configured_channel(ctx).await {
@@ -146,7 +150,9 @@ impl Handler {
                 Err(error) => Self::respond(&command, ctx, format!("Falha na reconexão: {error}")).await,
             },
             "radio_current" => {
-                Self::respond(&command, ctx, "O estado da faixa atual será exposto no próximo incremento do status.").await;
+                let current = self.current_station.read().await.clone();
+                let message = current.map(|name| format!("Estação atual: **{name}**.")).unwrap_or_else(|| "Nenhuma estação está transmitindo.".into());
+                Self::respond(&command, ctx, message).await;
             }
             _ => Self::respond(&command, ctx, "Comando não reconhecido.").await,
         }
