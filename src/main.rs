@@ -1,6 +1,7 @@
 mod config;
 mod permissions;
 mod radio;
+mod radio_browser;
 mod store;
 
 use anyhow::{Context as _, Result};
