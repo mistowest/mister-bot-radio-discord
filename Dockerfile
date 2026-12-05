@@ -13,7 +13,10 @@ RUN mkdir -p src \
     && rm -rf src
 
 COPY src ./src
-RUN cargo build --release
+# The dependency-cache layer used a placeholder main.rs. Cargo may otherwise
+# consider that placeholder binary fresh and skip compiling the real application.
+# Clean only this package so downloaded/compiled dependencies remain cached.
+RUN cargo clean --release -p misters-radio-bot && cargo build --release -p misters-radio-bot
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
