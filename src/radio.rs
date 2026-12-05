@@ -13,7 +13,7 @@ use serenity::{
     },
     async_trait,
 };
-use songbird::{events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent}, input::HttpRequest};
+use songbird::{events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent}, input::{HlsRequest, HttpRequest, Input}};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -127,8 +127,14 @@ impl Handler {
         let call_lock = manager.get(guild).context("Conexão de voz não ficou disponível")?;
         let mut call = call_lock.lock().await;
         call.stop();
-        let source = HttpRequest::new(reqwest::Client::new(), radio.stream_url.clone());
-        let track = call.play_input(source.into());
+        let client = reqwest::Client::new();
+        let stream_url = radio.stream_url.clone();
+        let source: Input = if stream_url.to_ascii_lowercase().contains(".m3u8") {
+            HlsRequest::new(client, stream_url).into()
+        } else {
+            HttpRequest::new(client, stream_url).into()
+        };
+        let track = call.play_input(source);
         *current.write().await = Some(radio);
         let _ = track.add_event(
             Event::Track(TrackEvent::Error),
