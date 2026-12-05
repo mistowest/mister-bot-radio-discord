@@ -77,13 +77,15 @@ Referências:
 
 ## 6. Build e implantação
 
-O Dockerfile mantém um estágio de build Rust e um estágio runtime Debian mínimo. As dependências são compiladas numa camada separada de `src/`, de modo que mudanças de código não invalidem a camada de dependências. O runtime não precisa de FFmpeg, pois a reprodução usa os decodificadores Symphonia integrados ao Songbird.
+O Dockerfile mantém um estágio de build Rust e um estágio runtime Debian mínimo. As dependências são compiladas numa camada separada de `src/`, de modo que mudanças de código não invalidem a camada de dependências. O runtime não precisa de FFmpeg, pois a reprodução usa os decodificadores Symphonia integrados ao Songbird. O processo captura SIGTERM (Docker/Dokploy) e Ctrl+C, solicita o encerramento dos shards do Serenity e aguarda a conclusão do gateway antes de sair.
 
 O CI usa cache Rust e executa testes/compilação de todos os targets.
 
 Referências:
 - Docker — [multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
 - Docker — [build cache](https://docs.docker.com/build/cache/)
+- Serenity — [Client and shard shutdown](https://docs.rs/serenity/0.12.5/serenity/client/struct.Client.html)
+- Tokio — [graceful shutdown](https://tokio.rs/tokio/topics/shutdown)
 
 ## 7. Validação ainda necessária
 
