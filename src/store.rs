@@ -157,6 +157,49 @@ mod tests {
     use super::{Radio, RadioStore};
 
     #[test]
+    fn migrates_existing_database_without_losing_radio_state() {
+        let path = std::env::temp_dir().join(format!(
+            "misters-radio-store-migration-{}.sqlite3",
+            std::process::id()
+        ));
+        let path = path.to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+
+        {
+            let legacy = rusqlite::Connection::open(&path).unwrap();
+            legacy.execute_batch(
+                "CREATE TABLE radios (
+                    name TEXT PRIMARY KEY COLLATE NOCASE,
+                    stream_url TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 CREATE TABLE radio_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    active_name TEXT NOT NULL,
+                    active_url TEXT NOT NULL
+                 );
+                 INSERT INTO radios(name, stream_url) VALUES ('Radio antiga', 'https://example.com/live.mp3');
+                 INSERT INTO radio_state(id, active_name, active_url)
+                    VALUES (1, 'Radio antiga', 'https://example.com/live.mp3');",
+            ).unwrap();
+        }
+
+        let store = RadioStore::open(&path).unwrap();
+        store.initialize().unwrap();
+        let migrated = Radio {
+            name: "Radio antiga".into(),
+            stream_url: "https://example.com/live.mp3".into(),
+            is_hls: false,
+        };
+        assert_eq!(store.get("Radio antiga").unwrap(), Some(migrated.clone()));
+        assert_eq!(store.active().unwrap(), Some(migrated));
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{path}-shm"));
+        let _ = std::fs::remove_file(format!("{path}-wal"));
+    }
+
+    #[test]
     fn persists_hls_flag_and_keeps_manual_station() {
         let path = std::env::temp_dir().join(format!(
             "misters-radio-store-{}-{}.sqlite3",
