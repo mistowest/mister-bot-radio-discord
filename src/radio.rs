@@ -370,11 +370,12 @@ impl Handler {
 
             match podcast::episodes(source).await {
                 Ok(episodes) => {
-                    for (index, episode) in episodes.iter().take(24).enumerate() {
-                        if query.is_empty() || episode.title.to_lowercase().contains(&query) {
-                            let label = episode.title.chars().take(100).collect::<String>();
-                            choices = choices.add_string_choice(label, format!("episode:{index}"));
-                        }
+                    for (index, episode) in episodes.iter().enumerate()
+                        .filter(|(_, episode)| query.is_empty() || episode.title.to_lowercase().contains(&query))
+                        .take(24)
+                    {
+                        let label = episode.title.chars().take(100).collect::<String>();
+                        choices = choices.add_string_choice(label, format!("episode:{index}"));
                     }
                 }
                 Err(error) => warn!(%error, podcast = source.name, "Falha ao carregar episódios para autocomplete"),
