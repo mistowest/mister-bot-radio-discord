@@ -4,6 +4,7 @@ use crate::{
     radio_browser::RadioBrowser,
     store::{Radio, RadioStore},
 };
+use anyhow::Context as _;
 use serenity::{
     all::{
         ChannelId, CommandDataOptionValue, CommandInteraction, CommandOptionType, Context,
@@ -282,7 +283,7 @@ impl Handler {
                 let guild = GuildId::new(config.guild_id);
                 let connected = manager.get(guild).is_some_and(|call| {
                     call.try_lock().map(|call| {
-                        call.current_channel() == Some(ChannelId::new(config.voice_channel_id))
+                        call.current_channel() == Some(ChannelId::new(config.voice_channel_id).into())
                             && call.current_connection().is_some()
                     }).unwrap_or(true)
                 });
