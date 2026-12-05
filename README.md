@@ -19,7 +19,8 @@ Bot de rádio contínua para um servidor Discord. O núcleo de conexão, voz e r
 
 - Rust, Serenity 0.12 e Songbird 0.6.1.
 - Songbird 0.6.1 inclui suporte ao protocolo DAVE exigido pelo Discord para conexões de voz atuais.
-- Symphonia para decodificação de MP3, AAC, MP1/MP2, ALAC, FLAC, Vorbis, PCM e formatos de contêiner comuns.
+- Symphonia para decodificação nativa de MP3, AAC-LC, MP1/MP2, ALAC, FLAC, Vorbis, PCM e formatos comuns.
+- FFmpeg como fallback para HE-AAC/AAC+, codecs ou streams que o Symphonia não consiga inicializar.
 - Radio Browser API para catálogo e descoberta de streams.
 - Lua 5.4 via mlua para regras de autorização.
 - SQLite para estado da rádio e catálogo manual.
@@ -52,7 +53,7 @@ A busca usa `https://all.api.radio-browser.info`, o endpoint distribuído recome
 
 O catálogo é colaborativo e não garante que um stream esteja disponível no momento da reprodução. O campo `url_resolved` é preferido porque o Radio Browser o utiliza para resolver playlists e redirecionamentos. O campo `hls` é persistido junto à estação para selecionar HLS mesmo quando a URL não termina em `.m3u8`.
 
-A reprodução usa `HttpRequest` ou `HlsRequest` do Songbird. O cliente HTTP do stream é reutilizado para manter o pool de conexões. Antes de confirmar a reprodução, o bot chama `make_playable_async` para detectar falhas de inicialização; falhas posteriores disparam recuperação com backoff exponencial limitado.
+A reprodução tenta primeiro `HttpRequest` ou `HlsRequest` do Songbird. O cliente HTTP do stream é reutilizado para manter o pool de conexões. Antes de confirmar a reprodução, o bot chama `make_playable_async` para detectar falhas de inicialização. Se Symphonia não conseguir decodificar o stream (por exemplo, HE-AAC/AAC+), o bot inicia FFmpeg e entrega PCM float ao Songbird por meio de `Reader`/`ChildContainer`; o processo é encerrado quando a faixa é descartada. Falhas posteriores disparam recuperação com backoff exponencial limitado.
 
 ## Persistência e disponibilidade
 
@@ -62,7 +63,7 @@ O Compose usa `restart: unless-stopped`; isso reinicia o processo/container, mas
 
 ## Docker e compilação
 
-O Dockerfile compila as dependências numa camada separada de `src/`. Assim, alterações no código do bot não invalidam a camada de dependências. O CI usa cache de compilação Rust, cancela execuções antigas quando há um novo push e executa `cargo test --all-targets`. O processo trata SIGTERM e Ctrl+C, encerra os shards do Discord e aguarda o fechamento antes de sair.
+O Dockerfile compila as dependências numa camada separada de `src/` e instala FFmpeg apenas no estágio runtime para servir de fallback de codecs. Assim, alterações no código do bot não invalidam a camada de dependências. O CI usa cache de compilação Rust, cancela execuções antigas quando há um novo push e executa `cargo test --all-targets`. O processo trata SIGTERM e Ctrl+C, encerra os shards do Discord e aguarda o fechamento antes de sair.
 
 Primeira compilação pode ser demorada porque Songbird, Serenity, Lua vendorizada e codecs são compilados. Compilações seguintes devem reaproveitar a camada de dependências enquanto `Cargo.toml` e a imagem base permanecerem iguais.
 
