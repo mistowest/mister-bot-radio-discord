@@ -99,6 +99,7 @@ fn spawn_stream_recovery(
     config: Arc<Config>,
     current: Arc<RwLock<Option<Radio>>>,
     radio: Radio,
+    force_ffmpeg: bool,
 ) {
     tokio::spawn(async move {
         let mut attempt = 0_u32;
@@ -119,7 +120,7 @@ fn spawn_stream_recovery(
                 return;
             }
 
-            match Handler::play_station(&ctx, &config, &current, radio.clone()).await {
+            match Handler::play_station(&ctx, &config, &current, radio.clone(), force_ffmpeg).await {
                 Ok(()) => {
                     info!(station = %radio.name, "Stream recuperado e pronto para reprodução");
                     return;
@@ -232,6 +233,7 @@ impl Handler {
         config: &Config,
         current: &Arc<RwLock<Option<Radio>>>,
         radio: Radio,
+        force_ffmpeg: bool,
     ) -> anyhow::Result<()> {
         Self::join_configured_channel(ctx, config).await?;
         let manager = songbird::get(ctx).await.context("Songbird não inicializado")?.clone();
@@ -243,11 +245,15 @@ impl Handler {
         *current.write().await = Some(radio.clone());
 
         let stream_url = radio.stream_url.clone();
-        let client = stream_http_client();
-        let source: Input = if radio.is_hls || is_hls_url(&stream_url) {
-            HlsRequest::new(client, stream_url).into()
+        let source: Input = if force_ffmpeg {
+            ffmpeg_input(&stream_url)?
         } else {
-            HttpRequest::new(client, stream_url).into()
+            let client = stream_http_client();
+            if radio.is_hls || is_hls_url(&stream_url) {
+                HlsRequest::new(client, stream_url.clone()).into()
+            } else {
+                HttpRequest::new(client, stream_url.clone()).into()
+            }
         };
 
         // Do not hold the voice-call mutex while awaiting network I/O. Prepare
@@ -270,6 +276,13 @@ impl Handler {
         };
 
         let track = if let Some(symphonia_error) = symphonia_error {
+            if force_ffmpeg {
+                anyhow::bail!(
+                    "FFmpeg não conseguiu preparar {}: {}",
+                    radio.name,
+                    symphonia_error
+                );
+            }
             warn!(
                 station = %radio.name,
                 error = %symphonia_error,
@@ -442,12 +455,12 @@ impl Handler {
                 if let Err(error) = self.store.set_active(&radio) {
                     warn!(%error, "Não foi possível persistir a rádio selecionada");
                 }
-                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
+                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
                     Ok(()) => {
                         let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("📻 Transmitindo **{}**{}. O bot permanecerá conectado à call.", radio.name, suffix))).await;
                     }
                     Err(error) => {
-                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio.clone());
+                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio.clone(), false);
                         let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar a rádio agora: {error}. Vou tentar recuperar o stream automaticamente."))).await;
                     }
                 }
@@ -473,10 +486,10 @@ impl Handler {
                 let radio = self.current_station.read().await.clone()
                     .or_else(|| self.store.active().ok().flatten());
                 if let Some(radio) = radio {
-                    match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
+                    match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
                         Ok(()) => Self::respond(&command, ctx, format!("Conectado ao canal configurado. Transmissão de **{}** retomada.", radio.name)).await,
                         Err(error) => {
-                            spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio);
+                            spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
                             Self::respond(&command, ctx, format!("Não foi possível retomar a transmissão: {error}. Vou tentar novamente automaticamente.")).await;
                         }
                     }
@@ -527,9 +540,9 @@ impl Handler {
                         let radio = current.read().await.clone()
                             .or_else(|| store.active().ok().flatten());
                         if let Some(radio) = radio {
-                            if let Err(error) = Self::play_station(&ctx, &config, &current, radio.clone()).await {
+                            if let Err(error) = Self::play_station(&ctx, &config, &current, radio.clone(), false).await {
                                 error!(%error, "Falha ao retomar a transmissão após reconexão");
-                                spawn_stream_recovery(ctx.clone(), config.clone(), current.clone(), radio);
+                                spawn_stream_recovery(ctx.clone(), config.clone(), current.clone(), radio, false);
                             }
                         }
                     }
@@ -542,11 +555,11 @@ impl Handler {
     async fn restore_radio(&self, ctx: &Context) {
         match self.store.active() {
             Ok(Some(radio)) => {
-                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
+                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
                     Ok(()) => info!(station = %radio.name, "Rádio anterior restaurada"),
                     Err(error) => {
                         error!(%error, "Não foi possível restaurar a rádio anterior");
-                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio);
+                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
                     },
                 }
             }
@@ -571,6 +584,7 @@ impl VoiceEventHandler for StreamRecovery {
             self.config.clone(),
             self.current.clone(),
             self.radio.clone(),
+            true,
         );
         None
     }
