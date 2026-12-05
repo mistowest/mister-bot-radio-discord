@@ -14,7 +14,10 @@ use serenity::{
     },
     async_trait,
 };
-use songbird::{events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent}, input::Input};
+use songbird::{
+    events::{Event, EventContext, EventHandler as VoiceEventHandler, TrackEvent},
+    input::{HlsRequest, HttpRequest, Input},
+};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -129,11 +132,17 @@ impl Handler {
         let mut call = call_lock.lock().await;
         call.stop();
         let stream_url = radio.stream_url.clone();
-        // FFmpeg lida com redirecionamentos, HLS e codecs variados usados por rádios.
-        // HttpRequest/Symphonia falha em algumas estações mesmo quando a URL está ativa.
-        let source: Input = songbird::input::ffmpeg(&stream_url)
-            .await
-            .with_context(|| format!("FFmpeg não conseguiu abrir o stream da estação: {}", radio.name))?;
+        let client = reqwest::Client::builder()
+            .user_agent("MisTer-Radio/0.1")
+            .build()
+            .context("Não foi possível criar o cliente HTTP do stream")?;
+        // Songbird 0.6.1 oferece HttpRequest e HlsRequest; a função ffmpeg()
+        // não faz parte da API dessa versão.
+        let source: Input = if stream_url.to_ascii_lowercase().contains(".m3u8") {
+            HlsRequest::new(client, stream_url).into()
+        } else {
+            HttpRequest::new(client, stream_url).into()
+        };
         let track = call.play_input(source);
         *current.write().await = Some(radio);
         let _ = track.add_event(
