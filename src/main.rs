@@ -1,5 +1,6 @@
 mod config;
 mod permissions;
+mod podcast;
 mod radio;
 mod radio_browser;
 mod store;
