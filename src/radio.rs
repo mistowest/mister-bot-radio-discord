@@ -1,5 +1,6 @@
 use crate::{
     config::Config,
+    horror_radio,
     permissions::RuleEngine,
     podcast,
     radio_browser::RadioBrowser,
@@ -172,6 +173,10 @@ impl Handler {
                 .add_option(station),
             CreateCommand::new("radios").description("Lista rádios adicionadas manualmente"),
             CreateCommand::new("podcasts").description("Lista podcasts de terror em português"),
+            CreateCommand::new("terror_radios").description("Lista rádios ao vivo de terror e paranormal"),
+            CreateCommand::new("terror_radio")
+                .description("Escolhe e reproduz uma rádio ao vivo de terror")
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "estacao", "Escolha uma rádio de terror").required(true).set_autocomplete(true)),
             CreateCommand::new("terror")
                 .description("Escolhe um episódio ou reproduz o mais recente")
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "podcast", "Escolha um podcast").required(true).set_autocomplete(true))
@@ -327,6 +332,29 @@ impl Handler {
 
     async fn autocomplete(&self, ctx: &Context, command: &CommandInteraction) {
         let focused = command.data.autocomplete();
+        if command.data.name == "terror_radio"
+            && focused.as_ref().is_some_and(|option| option.name == "estacao")
+        {
+            let query = focused.map(|option| option.value.trim().to_lowercase()).unwrap_or_default();
+            let mut choices = CreateAutocompleteResponse::new();
+            for station in horror_radio::STATIONS.iter().filter(|station| {
+                query.is_empty()
+                    || station.name.to_lowercase().contains(&query)
+                    || station.description.to_lowercase().contains(&query)
+            }).take(25) {
+                choices = choices.add_string_choice(
+                    format!("{} · {}", station.name, station.category),
+                    station.id,
+                );
+            }
+            if let Err(error) = command.create_response(
+                &ctx.http,
+                CreateInteractionResponse::Autocomplete(choices),
+            ).await {
+                warn!(%error, "Falha ao responder autocomplete de rádios de terror");
+            }
+            return;
+        }
         if focused.as_ref().is_some_and(|option| option.name == "podcast") {
             let query = focused.map(|option| option.value.trim().to_lowercase()).unwrap_or_default();
             let mut choices = CreateAutocompleteResponse::new();
@@ -439,6 +467,60 @@ impl Handler {
         }
 
         match command.data.name.as_str() {
+            "terror_radios" => {
+                let items = horror_radio::STATIONS.iter()
+                    .map(|station| format!("• **{}** — {}", station.name, station.description))
+                    .collect::<Vec<_>>()
+                    .join("\\n");
+                Self::respond(
+                    &command,
+                    ctx,
+                    format!("**Rádios ao vivo de terror e paranormal**\\n{items}\\n\\nUse **/terror_radio** para escolher uma transmissão contínua."),
+                ).await;
+            }
+            "terror_radio" => {
+                if let Err(error) = command.defer_ephemeral(&ctx.http).await {
+                    warn!(%error, "Não foi possível adiar a resposta de /terror_radio");
+                    return;
+                }
+                let selected = Self::option_string(&command, "estacao").unwrap_or_default();
+                let Some(station) = horror_radio::find_station(&selected) else {
+                    let _ = command.edit_response(
+                        &ctx.http,
+                        EditInteractionResponse::new().content("Escolha uma rádio de terror na lista de sugestões."),
+                    ).await;
+                    return;
+                };
+                let radio = Radio {
+                    name: station.name.to_string(),
+                    stream_url: station.stream_url.to_string(),
+                    is_hls: station.is_hls,
+                };
+                if let Err(error) = self.store.set_active(&radio) {
+                    warn!(%error, "Não foi possível persistir a rádio de terror selecionada");
+                }
+                match Self::play_station(ctx, &self.config, &self.current_station, radio.clone(), false).await {
+                    Ok(()) => {
+                        let _ = command.edit_response(
+                            &ctx.http,
+                            EditInteractionResponse::new().content(format!(
+                                "Transmitindo **{}** — {}. O bot permanecerá conectado à call.",
+                                station.name, station.description
+                            )),
+                        ).await;
+                    }
+                    Err(error) => {
+                        spawn_stream_recovery(ctx.clone(), self.config.clone(), self.current_station.clone(), radio, false);
+                        let _ = command.edit_response(
+                            &ctx.http,
+                            EditInteractionResponse::new().content(format!(
+                                "Não foi possível iniciar **{}**: {error:#}. Vou tentar recuperar automaticamente.",
+                                station.name
+                            )),
+                        ).await;
+                    }
+                }
+            }
             "podcasts" => {
                 let items = podcast::SOURCES.iter()
                     .map(|source| format!("• **{}** — episódios via RSS", source.name))
