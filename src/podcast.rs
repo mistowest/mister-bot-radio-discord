@@ -18,6 +18,21 @@ pub struct PodcastEpisode {
 
 pub const SOURCES: &[PodcastSource] = &[
     PodcastSource {
+        id: "assustadoramente",
+        name: "Assustadoramente — Histórias de Terror",
+        feed_url: "https://anchor.fm/s/11aca3d0/podcast/rss",
+    },
+    PodcastSource {
+        id: "espaco-do-terror",
+        name: "Espaço do Terror",
+        feed_url: "https://anchor.fm/s/10279ed90/podcast/rss",
+    },
+    PodcastSource {
+        id: "darkos-contos",
+        name: "Darko's — Contos e Histórias",
+        feed_url: "https://anchor.fm/s/6fe20a1c/podcast/rss",
+    },
+    PodcastSource {
         id: "frequencia-anomala",
         name: "Frequência Anômala",
         feed_url: "https://anchor.fm/s/1149dfae8/podcast/rss",
