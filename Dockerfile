@@ -1,4 +1,4 @@
-FROM rust:1.86-bookworm AS builder
+FROM rust:1.89-bookworm AS builder
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends     pkg-config cmake build-essential libopus-dev ffmpeg ca-certificates     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml ./
