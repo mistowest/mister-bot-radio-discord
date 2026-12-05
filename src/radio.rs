@@ -1,14 +1,14 @@
 use crate::{
     config::Config,
     permissions::RuleEngine,
-    radio_browser::{RadioBrowser, Station},
+    radio_browser::RadioBrowser,
     store::{Radio, RadioStore},
 };
 use serenity::{
     all::{
         ChannelId, CommandDataOptionValue, CommandInteraction, CommandOptionType, Context,
         CreateAutocompleteResponse, CreateCommand, CreateCommandOption,
-        CreateInteractionResponse, CreateInteractionResponseMessage, EventHandler,
+        CreateInteractionResponse, CreateInteractionResponseMessage, EditInteractionResponse, EventHandler,
         GuildId, Interaction, Ready,
     },
     async_trait,
@@ -65,7 +65,6 @@ impl Handler {
             CreateCommand::new("tocando").description("Mostra a estação atual"),
             CreateCommand::new("entrar").description("Conecta ao canal de voz configurado"),
             CreateCommand::new("reconectar").description("Solicita reconexão ao canal de voz"),
-            CreateCommand::new("sair").description("Desconecta o bot do canal de voz"),
         ];
 
         if let Err(error) = GuildId::new(self.config.guild_id).set_commands(&ctx.http, commands).await {
@@ -189,24 +188,30 @@ impl Handler {
                 }
             }
             "radio" => {
+                if let Err(error) = command.defer_ephemeral(&ctx.http).await {
+                    warn!(%error, "Não foi possível adiar a resposta de /radio");
+                    return;
+                }
                 let uuid = Self::option_string(&command, "estacao").unwrap_or_default();
                 if uuid.trim().is_empty() {
-                    Self::respond(&command, ctx, "Escolha uma estação na lista de sugestões do comando.").await;
+                    let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Escolha uma estação na lista de sugestões do comando.")).await;
                     return;
                 }
                 let station = match self.browser.station_by_uuid(&uuid).await {
                     Ok(station) => station,
                     Err(error) => {
-                        Self::respond(&command, ctx, format!("Não consegui recuperar essa rádio no Radio Browser: {error}")).await;
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não consegui recuperar essa rádio no Radio Browser: {error}"))).await;
                         return;
                     }
                 };
                 let stream = station.stream_url().trim().to_string();
                 if !(stream.starts_with("https://") || stream.starts_with("http://")) {
-                    Self::respond(&command, ctx, "Essa estação não possui um endereço de transmissão válido. Escolha outra rádio.").await;
+                    let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content("Essa estação não possui um endereço de transmissão válido. Escolha outra rádio.")).await;
                     return;
                 }
-                self.browser.register_click(&station.stationuuid).await;
+                let browser = self.browser.clone();
+                let station_uuid = station.stationuuid.clone();
+                tokio::spawn(async move { browser.register_click(&station_uuid).await; });
                 let radio = Radio { name: station.name.clone(), stream_url: stream };
                 match Self::play_station(ctx, &self.config, &self.current_station, radio.clone()).await {
                     Ok(()) => {
@@ -215,9 +220,9 @@ impl Handler {
                         }
                         let place = if station.state.trim().is_empty() { station.country.clone() } else { station.state.clone() };
                         let suffix = if place.trim().is_empty() { String::new() } else { format!(" · {place}") };
-                        Self::respond(&command, ctx, format!("📻 Transmitindo **{}**{}. O bot permanecerá conectado à call.", radio.name, suffix)).await;
+                        let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("📻 Transmitindo **{}**{}. O bot permanecerá conectado à call.", radio.name, suffix))).await;
                     }
-                    Err(error) => Self::respond(&command, ctx, format!("Não foi possível iniciar a rádio: {error}")).await,
+                    Err(error) => { let _ = command.edit_response(&ctx.http, EditInteractionResponse::new().content(format!("Não foi possível iniciar a rádio: {error}"))).await; },
                 }
             }
             "parar" => {
@@ -241,17 +246,6 @@ impl Handler {
                 Ok(()) => Self::respond(&command, ctx, "Conexão de voz solicitada para o canal configurado.").await,
                 Err(error) => Self::respond(&command, ctx, format!("Falha na conexão: {error}")).await,
             },
-            "sair" => {
-                let manager = songbird::get(ctx).await.expect("Songbird").clone();
-                if let Some(call) = manager.get(GuildId::new(self.config.guild_id)) {
-                    let _ = call.lock().await.leave().await;
-                }
-                *self.current_station.write().await = None;
-                if let Err(error) = self.store.clear_active() {
-                    warn!(%error, "Não foi possível limpar a rádio persistida");
-                }
-                Self::respond(&command, ctx, "Bot desconectado. Ele voltará a entrar no próximo ciclo de inicialização/reconexão.").await;
-            }
             _ => Self::respond(&command, ctx, "Comando não reconhecido.").await,
         }
     }
@@ -277,7 +271,10 @@ impl Handler {
                 };
                 let guild = GuildId::new(config.guild_id);
                 let connected = manager.get(guild).is_some_and(|call| {
-                    call.try_lock().map(|call| call.current_channel().is_some()).unwrap_or(true)
+                    call.try_lock().map(|call| {
+                        call.current_channel() == Some(ChannelId::new(config.voice_channel_id))
+                            && call.current_connection().is_some()
+                    }).unwrap_or(true)
                 });
                 if connected {
                     continue;
