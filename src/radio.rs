@@ -264,7 +264,7 @@ impl Handler {
             call.play_input(source)
         };
         let preparation = tokio::time::timeout(
-            std::time::Duration::from_secs(20),
+            std::time::Duration::from_secs(5),
             track.make_playable_async(),
         )
         .await;
