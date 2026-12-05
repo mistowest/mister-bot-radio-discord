@@ -15,7 +15,7 @@ Referências:
 
 ## 2. Entrada e decodificação de áudio
 
-Songbird usa Symphonia para demux e decodificação. A documentação do Songbird deixa explícito que codecs adicionais precisam ser habilitados pela aplicação. A versão 0.6.1 fornece `HttpRequest` e `HlsRequest`; não existe uma função pública `songbird::input::ffmpeg` nessa API.
+Songbird usa Symphonia para demux e decodificação. A documentação do Songbird deixa explícito que codecs adicionais precisam ser habilitados pela aplicação. A versão 0.6.1 fornece `HttpRequest` e `HlsRequest`; não existe uma função pública `songbird::input::ffmpeg` nessa API. Além disso, o decoder AAC da série Symphonia 0.5 implementa AAC-LC, não HE-AAC/AAC+, formato usado por diversas rádios brasileiras.
 
 Decisões aplicadas:
 - Usar `HttpRequest` para streams HTTP/HTTPS comuns.
@@ -24,6 +24,8 @@ Decisões aplicadas:
 - Reutilizar um cliente HTTP de áudio para aproveitar o pool de conexões.
 - Chamar `TrackHandle::make_playable_async` antes de confirmar sucesso, para capturar erros de inicialização no próprio comando.
 - Não manter o mutex da chamada de voz bloqueado durante a preparação assíncrona do stream.
+- Se Symphonia falhar ou exceder o timeout, iniciar FFmpeg como fallback. O processo gera PCM float estéreo a 48 kHz.
+- Integrar o processo ao Songbird com `Reader` e `Input::float_pcm`; o `Reader` usa `ChildContainer`, que encerra o processo ao descartar a faixa.
 
 Referências:
 - Songbird — [input module](https://docs.rs/songbird/0.6.1/songbird/input/index.html)
@@ -31,6 +33,10 @@ Referências:
 - Songbird — [HlsRequest](https://docs.rs/songbird/0.6.1/songbird/input/struct.HlsRequest.html)
 - Songbird — [TrackHandle](https://docs.rs/songbird/0.6.1/songbird/tracks/struct.TrackHandle.html)
 - Symphonia — [recursos de codecs e formatos na série 0.5](https://docs.rs/crate/symphonia/0.5.5/features)
+- Symphonia AAC — [suporte ao perfil AAC-LC](https://docs.rs/crate/symphonia-codec-aac/0.5.5)
+- Songbird — [ChildContainer](https://docs.rs/songbird/0.6.1/songbird/input/struct.ChildContainer.html)
+- Songbird — [Reader](https://docs.rs/songbird/0.6.1/songbird/input/reader/enum.Reader.html)
+- FFmpeg — [codecs](https://ffmpeg.org/ffmpeg-codecs.html)
 
 ## 3. Radio Browser
 
@@ -77,7 +83,7 @@ Referências:
 
 ## 6. Build e implantação
 
-O Dockerfile usa a imagem oficial `rust:1.100.1-slim-bookworm` no estágio de build e Debian Bookworm slim no runtime. As dependências são compiladas numa camada separada de `src/`, de modo que mudanças de código não invalidem a camada de dependências. O runtime não precisa de FFmpeg, pois a reprodução usa os decodificadores Symphonia integrados ao Songbird. O processo captura SIGTERM (Docker/Dokploy) e Ctrl+C, solicita o encerramento dos shards do Serenity e aguarda a conclusão do gateway antes de sair.
+O Dockerfile usa a imagem oficial `rust:1.100.1-slim-bookworm` no estágio de build e Debian Bookworm slim no runtime. As dependências são compiladas numa camada separada de `src/`, de modo que mudanças de código não invalidem a camada de dependências. O runtime instala FFmpeg como fallback de decodificação para HE-AAC/AAC+ e streams incompatíveis com Symphonia. O processo captura SIGTERM (Docker/Dokploy) e Ctrl+C, solicita o encerramento dos shards do Serenity e aguarda a conclusão do gateway antes de sair.
 
 O CI usa cache Rust e executa testes/compilação de todos os targets.
 
