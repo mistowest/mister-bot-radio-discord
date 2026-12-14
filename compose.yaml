@@ -1,5 +1,6 @@
 services:
   radio-bot:
+    image: misters-radio-bot:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -9,6 +10,10 @@ services:
       - .env
     volumes:
       - radio-data:/app/data
+    environment:
+      DATABASE_PATH: /app/data/radios.sqlite3
+      LUA_RULES_PATH: /app/lua/core.lua
+      RUST_LOG: ${RUST_LOG:-info}
     init: true
     stop_grace_period: 30s
     logging:
