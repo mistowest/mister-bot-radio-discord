@@ -53,8 +53,20 @@ impl Station {
             label.push_str(" — ");
             label.push_str(self.country.trim());
         }
+        if !self.language.trim().is_empty() {
+            label.push_str(" · ");
+            label.push_str(self.language.split(',').next().unwrap_or_default().trim());
+        }
+        if !self.codec.trim().is_empty() {
+            label.push_str(" · ");
+            label.push_str(self.codec.trim());
+        }
         if self.bitrate > 0 {
             label.push_str(&format!(" · {} kbps", self.bitrate));
+        }
+        if !self.tags.trim().is_empty() {
+            label.push_str(" · ");
+            label.push_str(self.tags.split(',').next().unwrap_or_default().trim());
         }
         label.chars().take(100).collect()
     }
