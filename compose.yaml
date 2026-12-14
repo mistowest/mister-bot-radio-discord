@@ -1,10 +1,8 @@
 services:
   radio-bot:
-    image: misters-radio-bot:latest
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: misters-radio-bot
     restart: unless-stopped
     env_file:
       - .env
