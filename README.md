@@ -34,7 +34,7 @@ Bot de rádio contínua para um servidor Discord. O núcleo de conexão, voz e r
 2. Preencha `DISCORD_TOKEN` e `GUILD_ID`.
 3. Confira `VOICE_CHANNEL_ID`.
 4. Opcionalmente, preencha `AUTHORIZED_ROLE_IDS` com IDs de cargos separados por vírgula. Se deixar vazio, somente administradores poderão controlar o bot.
-5. Inicie com `docker compose up -d --build`.
+5. Inicie com `docker compose up -d --build`. O `compose.yaml` usa a tag estável `misters-radio-bot:latest` junto com `build`, evitando depender do nome de imagem automático gerado pelo projeto de deploy. Em plataformas como Dokploy, selecione implantação por **Docker Compose** e deixe o deploy usar esse arquivo, sem misturar com uma configuração externa de buildpack/Dockerfile.
 
 No Discord Developer Portal, convide o bot com os escopos `bot` e `applications.commands`, e permissões View Channels, Connect e Speak. O Gateway usa os intents Guilds e Guild Voice States.
 
